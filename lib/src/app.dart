@@ -3,22 +3,70 @@ import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluid_glass/fluid_glass.dart';
+import 'package:gal/gal.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 // 只为 ScrollCacheExtent：material/widgets 都没把它 re-export 出来，
 // 而 ListView.cacheExtent 已废弃、替代品正是这个类型。
 import 'package:flutter/rendering.dart';
+// 九宫格长按要把手指「交接」给底栏：需要自己发合成指针事件，以及
+// PointerDeviceKind。
+import 'package:flutter/gestures.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'bar_fusion.dart';
+import 'bar_morph.dart';
+import 'screen_corner.dart';
 import 'bottom_bar.dart';
 import 'domain.dart';
+import 'glass_hint.dart';
 import 'motion.dart';
+import 'ongeki/ongeki_ui.dart';
+import 'ongeki/sdvx_chart.dart';
 import 'prefetch.dart';
 import 'repository.dart';
+import 'ongeki/public_demo.dart';
 import 'screens.dart';
+import 'search_bar.dart';
 import 'theme.dart';
+
+/// 筛选面板「等级」那一段的档位清单。
+///
+/// 顺序是手写的：先数字、再 `+` 档，逐级递增。**加新档位必须同步这里** ——
+/// 2026-11-30 用户报「搜索里面没有 15+ 难度」，就是随包快照里那张
+/// `levelLabel == '15+'`（Recollect Lines / MASTER）在旧列表里找不到对应
+/// chip，那种谱面在任何等级筛选下都选不到。
+///
+/// 提成顶层常量是为了让 `test/filter_level_choices_test.dart` 能直接拿它和
+/// 全库实际出现的 `levelLabel` 对账（state 里的 private 常量测不到）。
+const List<String> levelChoices = [
+  '1',
+  '2',
+  '3',
+  '4',
+  '5',
+  '6',
+  '7',
+  '7+',
+  '8',
+  '8+',
+  '9',
+  '9+',
+  '10',
+  '10+',
+  '11',
+  '11+',
+  '12',
+  '12+',
+  '13',
+  '13+',
+  '14',
+  '14+',
+  '15',
+  '15+',
+];
 
 class SongQueryApp extends StatefulWidget {
   const SongQueryApp({
@@ -56,6 +104,8 @@ class _SongQueryAppState extends State<SongQueryApp> {
   /// MaterialApp 自己插在内部的 —— 往上找永远找不到，会直接抛
   /// 「No ScaffoldMessenger widget found」，提示弹不出来还顺带扔个异步异常。
   final _messenger = GlobalKey<ScaffoldMessengerState>();
+  final _navigator = GlobalKey<NavigatorState>();
+  bool _downloading = false;
   Dataset? _dataset;
   String _status = '正在读取曲库…';
   String? _error;
@@ -106,23 +156,135 @@ class _SongQueryAppState extends State<SongQueryApp> {
               ? '已加载内置曲库'
               : '尚未安装曲库';
     });
-    if (local == null) {
-      await _update(silent: true);
-    } else {
-      unawaited(_update(silent: true));
+    unawaited(_checkUpdate());
+  }
+
+  Future<void> _checkUpdate() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _status = '正在检查数据更新';
+      _error = null;
+    });
+    DataUpdateCheck result;
+    try {
+      result = await _repository.checkForUpdate();
+    } catch (_) {
+      result = DataUpdateCheck.failed;
     }
+    if (!mounted) return;
+    setState(() {
+      _status = switch (result) {
+        DataUpdateCheck.available => '发现曲库数据更新',
+        DataUpdateCheck.latest => '数据已是最新',
+        DataUpdateCheck.unknown => '暂无法判断数据是否最新',
+        DataUpdateCheck.failed => '检查失败，保留本地曲库',
+      };
+    });
+    if (result == DataUpdateCheck.failed || result == DataUpdateCheck.latest) {
+      setState(() => _busy = false);
+      return;
+    }
+    // available 与 unknown 都要让用户决定：没有侧车指纹（首次安装只有内置
+    // 曲库、或升级前从没落过指纹）时，旧实现会静默跳过，于是这类设备永远
+    // 停在随包的旧数据上。unknown 说「无法确认」，不假装有更新。
+    final unsure = result == DataUpdateCheck.unknown;
+    final dialogContext = _navigator.currentContext;
+    if (dialogContext == null || !dialogContext.mounted) {
+      setState(() => _busy = false);
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: dialogContext,
+      builder: (context) => Dialog(
+        key: const ValueKey('data-update-dialog'),
+        backgroundColor: context.canvas,
+        surfaceTintColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(16),
+        child: SizedBox(
+          width: 360,
+          child: Chamfer(
+            padding: const EdgeInsets.all(20),
+            child: SingleChildScrollView(
+              child: LayoutBuilder(builder: (context, constraints) {
+                final stacked = constraints.maxWidth < 280 ||
+                    MediaQuery.textScalerOf(context).scale(1) > 1.3;
+                final decline = OutlinedButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('暂不更新'),
+                );
+                final update = FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('更新'),
+                );
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      unsure ? '无法确认本地数据是否最新' : '发现曲库数据更新',
+                      style: Theme.of(context)
+                          .dialogTheme
+                          .titleTextStyle
+                          ?.copyWith(
+                            fontSize: AppTokens.sectionFontSize,
+                            color: context.cardInk,
+                          ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      unsure
+                          ? '现有信息不足以判断是否有新数据，下载才能获取最新曲库。暂不更新将继续使用当前数据。'
+                          : '是否下载并更新曲库？暂不更新将继续使用当前数据。',
+                      style: Theme.of(context)
+                          .dialogTheme
+                          .contentTextStyle
+                          ?.copyWith(color: context.cardMuted),
+                    ),
+                    const SizedBox(height: 20),
+                    if (stacked) ...[
+                      update,
+                      const SizedBox(height: 8),
+                      decline,
+                    ] else
+                      Row(children: [
+                        Expanded(child: decline),
+                        const SizedBox(width: 12),
+                        Expanded(child: update),
+                      ]),
+                  ],
+                );
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (confirmed != true) _status = '已暂不更新，保留当前数据';
+    });
+    if (confirmed == true) await _update();
   }
 
   Future<void> _update({bool silent = false}) async {
     if (_busy) return;
     setState(() {
       _busy = true;
+      _downloading = true;
+      _status = '正在下载曲库数据';
+      _error = null;
       _progress = null;
     });
     try {
       final next = await _repository.fetchAndInstall(
         onProgress: (received, total, _) {
-          if (!mounted || total <= 0) return;
+          if (!mounted) return;
+          if (total <= 0) {
+            if (_progress != null) setState(() => _progress = null);
+            return;
+          }
           final ratio = (received / total).clamp(0.0, 1.0);
           // 数据流按块回调，逐块 setState 会把主线程刷爆；变化满 2% 才重建。
           final last = _progress;
@@ -134,7 +296,7 @@ class _SongQueryAppState extends State<SongQueryApp> {
       if (!mounted) return;
       setState(() {
         _dataset = next;
-        _status = '曲库已更新';
+        _status = next is CheckedDataset && !next.updated ? '数据已是最新' : '数据已更新';
         _error = null;
         _progress = null;
         _revision++;
@@ -143,7 +305,7 @@ class _SongQueryAppState extends State<SongQueryApp> {
       if (!mounted) return;
       setState(() {
         _error = e.toString();
-        _status = _dataset == null ? '曲库下载失败' : '离线使用已安装曲库';
+        _status = _dataset == null ? '更新失败，暂无可用曲库' : '更新失败，保留本地曲库';
         _progress = null;
       });
       if (!silent) {
@@ -154,6 +316,7 @@ class _SongQueryAppState extends State<SongQueryApp> {
       if (mounted) {
         setState(() {
           _busy = false;
+          _downloading = false;
           _progress = null;
         });
       }
@@ -187,14 +350,44 @@ class _SongQueryAppState extends State<SongQueryApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
         debugShowCheckedModeBanner: false,
-        title: '音击曲库',
+        title: 'Ongeki Crate Preview',
         scaffoldMessengerKey: _messenger,
+        navigatorKey: _navigator,
         theme: buildTheme(_effectiveScheme),
         darkTheme: buildTheme(_effectiveScheme, brightness: Brightness.dark),
         themeMode: _themeMode,
         builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
           value: context.systemBars,
-          child: child!,
+          child: Stack(children: [
+            child!,
+            if (_downloading)
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 8,
+                right: 12,
+                child: Material(
+                  key: const ValueKey('data-download-progress'),
+                  color: context.card,
+                  borderRadius: BorderRadius.circular(12),
+                  elevation: 2,
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                              value: _progress, strokeWidth: 2)),
+                      const SizedBox(width: 8),
+                      Text(
+                          _progress == null
+                              ? '正在下载曲库'
+                              : '曲库 ${(_progress! * 100).floor()}%',
+                          style: const TextStyle(fontSize: 12)),
+                    ]),
+                  ),
+                ),
+              ),
+          ]),
         ),
         home: HomeScreen(
           dataset: _dataset,
@@ -206,7 +399,7 @@ class _SongQueryAppState extends State<SongQueryApp> {
           scheme: _scheme,
           themeMode: _themeMode,
           onThemeMode: _setThemeMode,
-          onUpdate: () => _update(),
+          onUpdate: _checkUpdate,
           onScheme: _setScheme,
           onClear: _clear,
           loadLocalBytes: _repository.localBytes,
@@ -252,9 +445,14 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+/// `TickerProviderStateMixin` 服务两件事：底栏形态过渡的弹簧
+/// （`BarMorph` 内部的 `GlassMorphController` 要一个 `vsync`），以及下面
+/// 这条聚焦让位控制器 —— 它必须由两条栏**共用同一个实例**。
+class _HomeScreenState extends State<HomeScreen>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final _searchController = TextEditingController();
   String _query = '';
+
   /// 排序区三栏 = 游戏里三组设置，各选一个、互不冲突：
   /// 茶色「タブ設定」决定怎么分段，绿色「タブ内ソート」决定段内顺序，
   /// 蓝色「ライバルスコア」决定对手榜显示哪项分数（本曲库无成绩数据）。
@@ -263,6 +461,77 @@ class _HomeScreenState extends State<HomeScreen> {
   RivalScore _rivalScore = RivalScore.technical;
   SongFilters _filters = SongFilters.empty;
   SongEngine? _engine;
+
+  /// 搜索态：底栏整条换成「回主页 + 搜索胶囊 + 筛选」三段式。
+  ///
+  /// 原来这里推一整页「搜索与筛选」，用户要求改成图片里那条底部搜索栏，
+  /// 并把筛选直接放到同一页上 —— 于是不再有第二个页面，只有这个开关。
+  ///
+  /// 2026-11-29 起它只是**目标态**：真正画出来的是 `_morph` 的进度，两条栏
+  /// 全程都挂在树上、按进度各自露多少（见 `bar_morph.dart`）。所以凡是「点
+  /// 下去之后应该怎样」的判断一律读这个字段，凡是「这一帧长什么样」一律读
+  /// `_morph.progress`。
+  bool _searchMode = false;
+
+  /// 底栏形态过渡的弹簧进度源（只借库的动画，不借材质）。
+  late BarMorph _morph;
+
+  /// 聚焦让位的**唯一**进度源（0 = 全露，1 = 整块让位）。
+  ///
+  /// 玻璃在 `search_bar.dart` 画、内容裁切在 `bottom_bar.dart` 算，两边都按
+  /// `宽度 × (1 − 这个值)` 走。以前各自持一个 `AnimationController`，两个
+  /// ticker 起跑时刻差几十毫秒，过渡中间会出现「玻璃已收到 42dp、内容还满宽」
+  /// 的一帧；真机上再叠一次动画被静默的卡顿，就成了「左边一颗圆、右边
+  /// 工具还整块露着」（2026-12-04 beta20 截图）。
+  ///
+  /// 共用同一个实例之后两边读的是同一个数，差只可能来自一帧的重建顺序。
+  late final AnimationController _expand = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 200),
+  );
+
+  /// 筛选面板里改了任何条件之后的自增信号。
+  ///
+  /// 面板在弹出层（独立 route）里，页面的 `setState` 不会重建它；而面板里的
+  /// 每一个 chip / 下拉都是直接改本 State 的字段（`_changed`），所以用这个
+  /// notifier 把「改完了」广播给面板自己 —— 选中态才会立刻变色。
+  final _filterRevision = ValueNotifier<int>(0);
+
+  /// ---- 九宫格长按交接用的指针状态（2026-11-29） ------------------------
+  ///
+  /// 用户要求「长按九宫格 = 直接回主页，手指不停、落地就是底栏按压态，
+  /// 可以继续横向拖；松手也不回搜索态」。
+  ///
+  /// 难处在于：按下时命中的是**搜索栏**（九宫格），长按触发后那一整条会被
+  /// 换掉 —— 原来那条手势链随之销毁，后续的移动/抬起根本到不了底栏。
+  /// 所以这里做「指针交接」：留一根手指的 id，在底栏建好的下一帧，用**同
+  /// 坐标的合成指针**在底栏上重新按下，之后把真手指的移动/抬起原样转发给
+  /// 这根合成指针。底栏收到的是完整的一次「按下—拖动—抬起」，按压态、跟手
+  /// 拖拽、松手回弹全是库自己的动画，不需要假装。
+  int? _holdPointer;
+  Offset _holdPosition = Offset.zero;
+
+  /// 合成指针的 id / device，取一个不会和系统分到的 id 撞车的数。
+  static const int _handoffPointerId = 9071;
+  static const int _handoffDeviceId = 9071;
+
+  /// 当前是否已经发出了合成按下（未发出时转发移动是没有意义的）。
+  bool _handoffActive = false;
+
+  final _searchFocus = FocusNode();
+
+  /// 筛选面板的选项清单。
+  ///
+  /// 以前是「推那一页时现算一次」，现在面板挂在主页上、随列表一起重建，
+  /// 必须缓存 —— 否则每敲一个字都要把 1112 首重新遍历一遍去重。
+  List<String> _genres = const [];
+  List<String> _releases = const [];
+  List<String> _homeCharacters = const [];
+  List<String> _otherCharacters = const [];
+
+  /// 档位清单见文件顶部的 [levelChoices]（提成顶层常量，护栏要拿它和全库
+  /// 实际出现的 `levelLabel` 对账）。
+  static const List<String> _levelChoices = levelChoices;
 
   /// 「关于」是**路由栈里的一页**，它拿到的是入栈那一刻的快照。曲库被删、更新完成
   /// 都发生在根状态里，而这页不会自己重建 —— 于是「删完曲库，统计还是旧的、
@@ -299,8 +568,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 预取滚动方向往下 4 张。等卡片真被构建才去取就晚了 —— 曲绘 TTFB 一秒以上。
   void _prefetchAhead(List<Song> results, double offset, double extent) {
     if (results.isEmpty) return;
-    final first =
-        (offset / extent).floor().clamp(0, results.length - 1);
+    final first = (offset / extent).floor().clamp(0, results.length - 1);
     if (first == _prefetchFirst) return;
     _prefetchFirst = first;
     final end = (first + 4).clamp(0, results.length);
@@ -310,7 +578,81 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _morph = BarMorph(vsync: this);
+    _searchFocus.addListener(_syncExpand);
+    _expand.addListener(_watchExpandTick);
+    WidgetsBinding.instance.addObserver(this);
+    _syncExpand();
     _rebuildEngine();
+    // 屏幕圆角半径要尽早读到：底栏的左右边距按「与 R 角同心」算，读之前
+    // 一律用兜底 51dp。放在 post-frame 里立即发起，首帧之后 setState 让底栏
+    // 按真值重排一次 —— 差几 dp，但停在兜底值上整场会话都是错的。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      ScreenCorner.load(devicePixelRatio: dpr).then((_) {
+        if (mounted) setState(() {});
+      });
+    });
+  }
+
+  /// 焦点变了：把共用的让位进度推向目标。
+  void _syncExpand() {
+    final double target = _searchFocus.hasFocus ? 1.0 : 0.0;
+    if (_expand.value == target && !_expand.isAnimating) return;
+    _expand.animateTo(
+      target,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  /// 让位进度**唯一一份**卡住检测。
+  ///
+  /// 2026-12-04 真机：主页态左边那块玻璃整块不见了，而「主页 / 工具」两格
+  /// 内容还完整亮着。两个消费者读的是同一个控制器，唯一能让它们分家的就是
+  /// **各判各的**：`search_bar.dart` 与 `bottom_bar.dart` 以前各自数「连续
+  /// 两帧值没变」，谁先归位谁先跳，同一帧玻璃没了、内容还满宽。
+  ///
+  /// 现在检测只在这里做一次：值连续两帧没动、`isAnimating` 却仍为真 —— 那就
+  /// 是 ticker 被静默（切后台、模态路由关掉 `TickerMode`、系统「减少动效」），
+  /// `animateTo` 永远走不到终点。直接把值摆到目标，两边下一帧一起归位。
+  double _expandSeen = -1;
+  int _expandStillFrames = 0;
+  Duration _expandStamp = Duration.zero;
+
+  void _watchExpandTick() {
+    final double v = _expand.value;
+    final Duration stamp = WidgetsBinding.instance.currentSystemFrameTimeStamp;
+    // 同一帧里通知多次只算一帧 —— 否则动画刚起步就被判死（实测裁切跳 0）。
+    if (stamp == _expandStamp) return;
+    _expandStamp = stamp;
+    if ((v - _expandSeen).abs() <= 1e-7) {
+      _expandStillFrames++;
+    } else {
+      _expandStillFrames = 0;
+    }
+    _expandSeen = v;
+    if (_expandStillFrames >= 2 && _expand.isAnimating) {
+      _settleExpand(force: true);
+    }
+  }
+
+  /// 让位进度摆到焦点该在的位置。
+  ///
+  /// [force] 为假时只在「没有动画在跑、值又不对」时动手（回前台那条路）；
+  /// 为真时直接写值 —— 调用方已经判定 ticker 死了，再等动画只会一直等下去。
+  void _settleExpand({bool force = false}) {
+    final double target = _searchFocus.hasFocus ? 1.0 : 0.0;
+    if ((_expand.value - target).abs() <= .001) return;
+    if (!force && _expand.isAnimating) return;
+    _expand.value = target;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 后台期间 ticker 被静默，动画会停在中途；回前台补一次归位。
+    if (state == AppLifecycleState.resumed) _settleExpand();
   }
 
   @override
@@ -324,6 +666,7 @@ class _HomeScreenState extends State<HomeScreen> {
         oldWidget.status != widget.status ||
         oldWidget.error != widget.error ||
         oldWidget.busy != widget.busy ||
+        oldWidget.progress != widget.progress ||
         oldWidget.revision != widget.revision;
     if (!libraryChanged) return;
     // 推到帧后再通知：didUpdateWidget 发生在构建阶段，这里直接置值会让
@@ -337,13 +680,48 @@ class _HomeScreenState extends State<HomeScreen> {
     _engine = widget.dataset == null ? null : SongEngine(widget.dataset!.songs);
     // 结果集换了，预取短路键必须复位，否则同索引的新结果不会去取图。
     _prefetchFirst = -1;
+    _rebuildFilterOptions();
+  }
+
+  /// 分类 / 版本 / 角色三组选项。角色按 id 去重：上游存在同名不同 id 的
+  /// 联动角色，只按名字 toSet 会把它们合并成一条。
+  void _rebuildFilterOptions() {
+    final songs = widget.dataset?.songs ?? const <Song>[];
+    _genres = songs.map((s) => s.genre).whereType<String>().toSet().toList()
+      ..sort();
+    _releases =
+        songs.map((s) => s.releaseTag).whereType<String>().toSet().toList();
+    final characterIds = <String, String>{};
+    for (final s in songs) {
+      final name = s.character;
+      if (name == null) continue;
+      characterIds.putIfAbsent(name, () => s.characterId ?? '');
+    }
+    final home = [
+      for (final e in characterIds.entries)
+        if (isHomeCharacterId(e.value)) e
+    ]..sort((a, b) {
+        final ai = int.tryParse(a.value) ?? 999999;
+        final bi = int.tryParse(b.value) ?? 999999;
+        return ai.compareTo(bi);
+      });
+    _homeCharacters = [for (final e in home) e.key];
+    _otherCharacters = [
+      for (final e in characterIds.entries)
+        if (!isHomeCharacterId(e.value)) e.key
+    ];
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _expand.removeListener(_watchExpandTick);
+    _morph.dispose();
+    _expand.dispose();
     _jackets.dispose();
     _listController.dispose();
     _searchController.dispose();
+    _searchFocus.dispose();
     _libraryTick.dispose();
     _backdrop.dispose();
     super.dispose();
@@ -370,8 +748,6 @@ class _HomeScreenState extends State<HomeScreen> {
         .toList();
     return [SongGroup('', hits)];
   }
-
-  List<Song> get _songs => [for (final g in _groups) ...g.songs];
 
   /// 搜索结果也要过筛选 —— 直接复用 [SongFilters.matches]，
   /// 别再在这里抄一份判断（抄出来的那份迟早和浏览列表的走偏）。
@@ -404,6 +780,30 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 做成"内容不变就只抓一次"，滚动帧本来就不额外付捕获的钱；而在滚动时
   /// 偷偷关掉折射反而会让玻璃在起手/停手的瞬间闪一下。
   final _backdrop = LayerBackdrop();
+
+  /// 主页态面板的按压进度：`LiquidBottomTabs` 写、`LiquidSearchBar` 读。
+  ///
+  /// 面板玻璃是搜索栏那边画的，库里那套 `1 + 16dp / width` 放大没有自己的
+  /// 玻璃可作用，所以把数交出来由画玻璃的那一方用同一条规律实现。
+  /// 由这里持有，是因为两条栏都挂在 `HomeScreen` 下、同一个生命周期。
+  final _panelPress = ValueNotifier<double>(0);
+
+  /// 左块（面板 / 搜索态那颗钮）的按压形变：搜索栏算、底栏内容用。
+  ///
+  /// 玻璃由搜索栏画、内容由底栏画，两边必须同一份 —— beta9 里
+  /// `LiquidButton` 的形变包住整棵子树（玻璃 + 图标 + 文字），
+  /// 拆成两处之后要靠这个值对齐。
+  final _leftDeform = ValueNotifier<PressDeform>(PressDeform.none);
+
+  /// 拖 tab 胶囊到边时，面板给的那 4dp 横移。
+  ///
+  /// beta9 里这 4dp 由库的 `_panelLayerBlock` 加在面板图层上（玻璃 + 内容
+  /// 一起动）。我们的面板玻璃在搜索栏那一侧画，所以这个数也要跨过来 ——
+  /// 否则内容在让位、玻璃钉死，读作「拖不动」。
+  final _panelOffset = ValueNotifier<double>(0);
+
+  /// 面板这次按压落在哪儿（面板坐标）：库写、画玻璃的那一侧读来定位光点。
+  final _panelPressPos = ValueNotifier<Offset>(Offset.zero);
 
   final Set<int> _difficulties = {};
   final Set<String> _levels = {};
@@ -449,9 +849,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Text(
                   labelOf(option),
                   style: TextStyle(
-                    color: enabledOf(option)
-                        ? context.cardInk
-                        : context.cardFaint,
+                    color:
+                        enabledOf(option) ? context.cardInk : context.cardFaint,
                   ),
                 ),
               ),
@@ -464,12 +863,13 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
 
-  StateSetter? _refreshSearch;
   void _changed(VoidCallback action) {
     setState(action);
     // 排序/筛选/搜索词变了 → 结果集变了，预取短路键复位。
     _prefetchFirst = -1;
-    _refreshSearch?.call(() {});
+    // 筛选面板可能正开在弹出层里：它的选中态是照本 State 的字段画的，
+    // 不发这个信号它就会停在打开那一刻的样子。
+    _filterRevision.value++;
   }
 
   /// 当前页签。三个页签用 IndexedStack 同框：切回「主页」时曲库列表的滚动位置、
@@ -491,227 +891,397 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildBody(BuildContext context) => Scaffold(
-          // **整屏内容都交给 BackdropLayer 捕获**，底栏的玻璃才有东西可折。
-          // 玻璃组件画在它上面，是它的兄弟节点而不是子节点 —— 子节点会被
-          // 一起捕获进纹理，等于玻璃折自己。
-          //
-          // Stack 必须 Clip.none：选中胶囊按压时会长到面板外并带投影，
-          // Flutter 的 Stack 一溢出就裁剪（参考实现是 Compose 的 Box，不裁）。
-          body: Stack(clipBehavior: Clip.none, children: [
-        Positioned.fill(
-          child: BackdropLayer(
-            backdrop: _backdrop,
-            child: Stack(children: [
-              // RepaintBoundary：全屏背景是**静态**的（平铺纹理 + 反相
-              // colorFilter，满屏下来是几十次带滤镜的 drawImageRect），
-              // 隔成独立 layer 后只在主题/尺寸变化时重画。
-              const Positioned.fill(
-                  child: RepaintBoundary(
-                      child: IgnorePointer(child: MusicBackdrop()))),
-              Positioned.fill(
-                  child: SafeArea(
-                      child: IndexedStack(index: _tab.index, children: [
-                Column(children: [
-                  if (widget.busy) LinearProgressIndicator(value: widget.progress),
-                  Expanded(child: _buildResults(widget.dataset, _groups)),
-                ]),
-                const ToolsPlaceholderScreen(),
-                ProfilePlaceholderScreen(
-                    onSettings: _openSettings, onAbout: _openAbout),
-              ]))),
-            ]),
+  Widget _buildBody(BuildContext context) {
+    // 键盘高度必须在 **Scaffold 之上**读：body 里的 `viewInsets` 会被
+    // Scaffold 抹成 0，而 `View.of` 虽然读得到真值却不构成依赖 —— 键盘一弹，
+    // 这一层不会重建，Positioned.bottom 就停在旧值上。这里读既是真值，
+    // 又让 HomeScreen 跟着重建。
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final searchBarClearance =
+        LiquidSearchBar.clearanceOf(context, keyboardInset);
+    return PopScope(
+      // 搜索态下系统返回先退出搜索，别直接退出应用。
+      canPop: !_searchMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _searchMode) _exitSearch();
+      },
+      child: Scaffold(
+        // **整屏内容都交给 BackdropLayer 捕获**，底栏的玻璃才有东西可折。
+        // 玻璃组件画在它上面，是它的兄弟节点而不是子节点 —— 子节点会被
+        // 一起捕获进纹理，等于玻璃折自己。
+        //
+        // Stack 必须 Clip.none：选中胶囊按压时会长到面板外并带投影，
+        // Flutter 的 Stack 一溢出就裁剪（参考实现是 Compose 的 Box，不裁）。
+        body: Stack(clipBehavior: Clip.none, children: [
+          Positioned.fill(
+            child: BackdropLayer(
+              backdrop: _backdrop,
+              child: Stack(children: [
+                // RepaintBoundary：全屏背景是**静态**的（平铺纹理 + 反相
+                // colorFilter，满屏下来是几十次带滤镜的 drawImageRect），
+                // 隔成独立 layer 后只在主题/尺寸变化时重画。
+                const Positioned.fill(
+                    child: RepaintBoundary(
+                        child: IgnorePointer(child: MusicBackdrop()))),
+                Positioned.fill(
+                    child: SafeArea(
+                        child: IndexedStack(index: _tab.index, children: [
+                  Column(children: [
+                    if (widget.busy)
+                      LinearProgressIndicator(value: widget.progress),
+                    Expanded(
+                        child: _buildResults(widget.dataset, _groups,
+                            searchBarClearance: searchBarClearance)),
+                  ]),
+                  ToolsPlaceholderScreen(onB50: _openB50),
+                  ProfilePlaceholderScreen(
+                      onBinding: () => showPublicDemo(context),
+                      onSettings: _openSettings,
+                      onAbout: _openAbout),
+                ]))),
+              ]),
+            ),
           ),
-        ),
-        LiquidGlassBar(
-            current: _tab,
-            onTab: (tab) => setState(() => _tab = tab),
-            onSearch: _openSearch,
-            backdrop: _backdrop),
-      ]));
-
-  Future<void> _openSearch() async {
-    await Navigator.of(context).push(AppRoute(
-        builder: (_) => StatefulBuilder(builder: (context, refresh) {
-              _refreshSearch = refresh;
-              final songs = widget.dataset?.songs ?? <Song>[];
-              final genres = songs
-                  .map((s) => s.genre)
-                  .whereType<String>()
-                  .toSet()
-                  .toList()
-                ..sort();
-              // 角色按 id 去重：上游存在同名不同 id 的联动角色，
-              // 只按名字 toSet 会把它们合并成一条。
-              final characterIds = <String, String>{};
-              for (final s in songs) {
-                final name = s.character;
-                if (name == null) continue;
-                characterIds.putIfAbsent(name, () => s.characterId ?? '');
-              }
-              final homeCharacters = [
-                for (final e in characterIds.entries)
-                  if (isHomeCharacterId(e.value)) e
-              ]..sort((a, b) {
-                  final ai = int.tryParse(a.value) ?? 999999;
-                  final bi = int.tryParse(b.value) ?? 999999;
-                  return ai.compareTo(bi);
-                });
-              final otherCharacters = [
-                for (final e in characterIds.entries)
-                  if (!isHomeCharacterId(e.value)) e.key
-              ];
-              final releases = songs
-                  .map((s) => s.releaseTag)
-                  .whereType<String>()
-                  .toSet()
-                  .toList();
-              return AppPage(
-                  title: '搜索与筛选',
-                  topSpacing: 40,
-                  child: ListView(padding: const EdgeInsets.all(14), children: [
-                    Chamfer(
-                        child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                          Text('关键词', style: TextStyle(color: context.cardInk)),
-                          _SearchInput(
-                              controller: _searchController,
-                              onChanged: (v) => _changed(() => _query = v),
-                              onClear: () {
-                                _searchController.clear();
-                                _changed(() => _query = '');
-                              }),
-                          const SizedBox(height: 12),
-                          Wrap(spacing: 8, runSpacing: 8, children: [
-                            OutlinedButton(
-                                onPressed: () => _changed(() {
-                                      _filters = SongFilters.empty;
-                                      _difficulties.clear();
-                                      _levels.clear();
-                                    }),
-                                child: const Text('清空全部筛选')),
-                            FilledButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: const Text('应用并返回')),
-                          ]),
-                          const SizedBox(height: 12),
-                          // 三栏对应游戏里三组设置，各选一个、可同时生效：
-                          // 分类（怎么分段）→ 排序（段内顺序）→ 对手榜（哪项分数）。
-                          // 快照里没有数据的项照表格列出来，但灰掉不可选。
-                          _sortDropdown<TabGroup>(
-                            keyPrefix: 'tab-group',
-                            value: _tabGroup,
-                            options: TabGroup.values,
-                            labelOf: (v) => v.label,
-                            enabledOf: (v) => v.available,
-                            onChanged: _query.trim().isNotEmpty
-                                ? null
-                                : (v) => _changed(() => _tabGroup = v),
-                          ),
-                          _sortDropdown<TabSort>(
-                            keyPrefix: 'tab-sort',
-                            value: _tabSort,
-                            options: TabSort.values,
-                            labelOf: (v) => v.label,
-                            enabledOf: (v) => v.available,
-                            onChanged: _query.trim().isNotEmpty
-                                ? null
-                                : (v) => _changed(() => _tabSort = v),
-                          ),
-                          _sortDropdown<RivalScore>(
-                            keyPrefix: 'rival-score',
-                            value: _rivalScore,
-                            options: RivalScore.values,
-                            labelOf: (v) => v.label,
-                            enabledOf: (v) => v.available,
-                            onChanged: _query.trim().isNotEmpty
-                                ? null
-                                : (v) => _changed(() => _rivalScore = v),
-                          ),
-                          Wrap(spacing: 8, children: [
-                            OutlinedButton(
-                                onPressed: _resetSortSlots,
-                                child: const Text('重置排序')),
-                          ]),
-                        ])),
-                    const SizedBox(height: 12),
-                    // 这两行原本裸在背景上，320@2.0 时正好被黄绿斜带横穿，
-                    // 黑字压在黄带上完全看不清 —— 和设置页一样收进卡片。
-                    Chamfer(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _sortStatus,
-                            style: TextStyle(color: context.cardInk),
-                          ),
-                          Text(
-                            '结果 ${_songs.length} 首 · 筛选 ${_filters.count + _levels.length + _difficulties.length} 项',
-                            style: TextStyle(color: context.cardMuted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    // 行条（あ〜ん / 版本跳转）原本随「曲名／角色／版本」排序出现，
-                    // 那几种排序已下线，行条一并移除。
-                    const AppSectionTitle('难度'),
-                    Wrap(spacing: 6, children: [
-                      for (var i = 0; i < 5; i++)
-                        FilterChip(
-                            label: Text(difficultyNames[i]),
-                            selected: _difficulties.contains(i),
-                            onSelected: (yes) => _changed(() => yes
-                                ? _difficulties.add(i)
-                                : _difficulties.remove(i)))
-                    ]),
-                    _filterGroup('分类', genres, _filters.genres,
-                        (v) => _filters = _filters.copyWith(genres: v)),
-                    _filterGroup('版本', releases, _filters.releaseTags,
-                        (v) => _filters = _filters.copyWith(releaseTags: v)),
-                    const AppSectionTitle('等级'),
-                    Wrap(spacing: 6, children: [
-                      for (final level in [
-                        '1',
-                        '2',
-                        '3',
-                        '4',
-                        '5',
-                        '6',
-                        '7',
-                        '7+',
-                        '8',
-                        '8+',
-                        '9',
-                        '9+',
-                        '10',
-                        '10+',
-                        '11',
-                        '11+',
-                        '12',
-                        '12+',
-                        '13',
-                        '13+',
-                        '14',
-                        '14+',
-                        '15'
-                      ])
-                        FilterChip(
-                            label: Text(level),
-                            selected: _levels.contains(level),
-                            onSelected: (yes) => _changed(() => yes
-                                ? _levels.add(level)
-                                : _levels.remove(level)))
-                    ]),
-                    _characterFilterGroup(
-                        [for (final e in homeCharacters) e.key],
-                        otherCharacters,
-                        _filters.characters,
-                        (v) => _filters = _filters.copyWith(characters: v)),
-                  ]));
-            })));
-    _refreshSearch = null;
+          // 底栏：**两条栏永远都在树上**，各自订阅 `_morph` 决定露多少。
+          //
+          // 不是「按布尔值二选一」—— 那样切换就是把一整条 widget 拆了重建，
+          // 右侧那颗圆钮会跟着重建，按压态当场断掉、图标硬闪。现在两颗玻璃
+          // 各自只改自己的宽度和透明度，圆钮本身从头到尾是同一个 element。
+          //
+          // 这里**不**包 `AnimatedBuilder`：进度源直接交给两条栏自己订阅，
+          // 每帧重建的就只有那 52dp 高的一条底栏，而不是整屏（含曲库列表）。
+          //
+          // 顺序（2026-12-01 第五轮修正）：**搜索栏在下面、主页面板在上面**。
+          //
+          // 面板的玻璃由搜索栏画（`drawGlass: false`，见 `bottom_bar.dart`），
+          // 所以面板这一层只剩内容（三个按键 + 选中胶囊）。若把面板放在下面，
+          // 那块玻璃就压在内容之上 —— 真机上 tab 栏看起来像「消失」了：图标
+          // 被折射和描边糊住、选中胶囊整块不见。玻璃在下、内容在上才是正常的
+          // 玻璃层次。
+          //
+          // 两层之间没有实际遮挡：面板内容被裁到左块当前宽度，右钮在栏右端，
+          // 形变中互不相交。
+          Stack(clipBehavior: Clip.none, children: [
+            LiquidSearchBar(
+              backdrop: _backdrop,
+              controller: _searchController,
+              focusNode: _searchFocus,
+              onChanged: (v) => _changed(() => _query = v),
+              onHome: _backHome,
+              onHomeHold: _startHandoff,
+              onHoldPointer: (pointer) => _holdPointer = pointer,
+              onFilter: _openFilterSheet,
+              onSearch: _openSearch,
+              keyboardInset: keyboardInset,
+              morph: _morph,
+              // 主页态面板的按压进度：库写、这里画的那块玻璃读。
+              panelPress: _panelPress,
+              panelPressPos: _panelPressPos,
+              panelOffset: _panelOffset,
+              // 左块形变：本组件算、底栏内容层用（玻璃与内容同步缩）。
+              leftDeformOut: _leftDeform,
+              // 聚焦让位：**两条栏共用一个控制器**，否则 ticker 起跑差几帧，
+              // 过渡中间玻璃与内容裁切会对不上。
+              expandOut: _expand,
+            ),
+            LiquidGlassBar(
+              current: _tab,
+              onTab: (tab) => setState(() => _tab = tab),
+              backdrop: _backdrop,
+              morph: _morph,
+              pressProgressOut: _panelPress,
+              leftDeform: _leftDeform,
+              panelOffsetOut: _panelOffset,
+              pressPositionOut: _panelPressPos,
+              // 聚焦时左块整块让位：玻璃不画（搜索栏那边）、内容跟着收窄
+              // （底栏这边）。两边读**同一个** `_expand`，不会各算一套。
+              focusNode: _searchFocus,
+              expandOut: _expand,
+            ),
+          ]),
+          // 复制提示：浮在底栏上方一点点。玻璃折的是同一个 backdrop ——
+          // 主页本来就有 BackdropLayer，这笔开销是白捡的。
+          GlassHint(
+              backdrop: _backdrop,
+              bottomInset: (_searchMode
+                      ? searchBarClearance
+                      : LiquidGlassBar.clearance(context)) +
+                  8),
+          // 全屏指针观察者：**只记录、不拦**。
+          //
+          // `translucent` 让它自己进命中链却不吃掉事件（返回 false，Stack
+          // 继续往下测），所以底栏和内容都照常响应。它存在的唯一理由是
+          // 九宫格长按之后的交接：搜索栏被换掉后，那根手指的移动/抬起只会
+          // 落到这条常驻的链路上（见 [_startHandoff]）。
+          Positioned.fill(
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (event) => _holdPointer ??= event.pointer,
+              onPointerMove: _forwardHold,
+              onPointerUp: _releaseHold,
+              onPointerCancel: _releaseHold,
+            ),
+          ),
+        ]),
+      ),
+    );
   }
+
+  /// 进入搜索态：底栏整条换成三段式，**先不抢焦点**。
+  ///
+  /// 用户 2026-11-28 给的参考图是两张：进搜索页时是「九宫格 + 胶囊 + ×」，
+  /// 点一下中间那颗胶囊，左侧那颗才让位、键盘才弹（第三张）。所以这里不再
+  /// 自动 requestFocus —— 焦点由 `_SearchField` 的点击热区要，键盘跟着焦点来。
+  void _openSearch() {
+    if (_searchMode) return;
+    // 顺手切回主页：搜索搜的是曲库，结果只长在主页那一页上；而且 IndexedStack
+    // 里未选中的页是不布局的（Visibility + Offstage），停在「我的」页签上
+    // 打开搜索，连结果列表都不会被构建。
+    setState(() {
+      _tab = AppTab.home;
+      _searchMode = true;
+    });
+    _playMorph(open: true);
+  }
+
+  /// 退出搜索态。用户点 × 的口径是「清空并退出」：只把输入框关了、把过滤后
+  /// 的结果留在主页上没有意义 —— 底栏恢复后看不出列表为什么是短的。
+  void _exitSearch() {
+    _searchFocus.unfocus();
+    _searchController.clear();
+    _prefetchFirst = -1;
+    setState(() {
+      _query = '';
+      _searchMode = false;
+    });
+    _playMorph(open: false);
+  }
+
+  /// 把底栏往目标形态送：走库的那条 iOS 27 弹簧（打开 ζ≈0.76、收起 ζ≈0.86）。
+  ///
+  /// 系统开了「减少动效」就直接摆位 —— 不播 400ms 的弹簧，也不占 ticker。
+  /// 注意只能在**事件回调**里调，不能进 build：`jumpTo` 会 `notifyListeners`，
+  /// 在 build 里调就成了「一帧建一次、每次都通知自己重建」。
+  void _playMorph({required bool open}) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _morph.jumpTo(open ? 1 : 0);
+    } else if (open) {
+      _morph.open();
+    } else {
+      _morph.close();
+    }
+  }
+
+  /// 左侧九宫格：回到主页 —— 收起搜索，并让列表回到顶部。
+  void _backHome() {
+    if (_searchMode) _exitSearch();
+    if (_tab != AppTab.home) setState(() => _tab = AppTab.home);
+    if (_listController.hasClients) {
+      _listController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  /// 九宫格被长按：回主页，并把**这一根手指**交接给底栏。
+  ///
+  /// 用户 2026-11-29：「长按左侧四个方块的按键时，应该直接回到主页并保持手指
+  /// 在主页 tab 栏上的长按状态，长按松手后也不要返回，长按回到主界面可以直接
+  /// 拖动」。
+  ///
+  /// 为什么不能「直接换掉 widget 就完事」：按下那一刻命中的是搜索栏里的九宫格，
+  /// Flutter 的手势链在 pointer down 时就固定了，换掉 widget 等于把这条链拆了，
+  /// 后续的移动/抬起再也不会到达新出现的底栏 —— 表现就是「回到主页了，但手指
+  /// 成了空气」。所以这里做两步：
+  ///
+  /// 1. 先换形态（`_searchMode = false`），底栏在这一帧里建出来；
+  /// 2. 下一帧用**同一坐标的合成指针**在底栏上按下，之后真手指的移动/抬起
+  ///    原样转发过去（见 [_forwardHold] / [_releaseHold]）。
+  ///
+  /// 底栏收到的是完整的一次「按下 → 拖动 → 抬起」，按压膨胀、跟手拖拽、松手
+  /// 回弹都是库自己的动画，不是假装出来的。松手之后 `_handoffActive` 归位，
+  /// 形态停在主页，不会退回搜索态。
+  void _startHandoff(Offset globalPosition) {
+    final pointer = _holdPointer;
+    if (pointer == null) return;
+    // 和点一下九宫格同一个口径：退出搜索、清空关键词、列表回顶。
+    _searchFocus.unfocus();
+    _searchController.clear();
+    _prefetchFirst = -1;
+    setState(() {
+      _query = '';
+      _searchMode = false;
+      _tab = AppTab.home;
+    });
+    // 这里**不播弹簧**：用户的要求是「落地就是底栏的按压态」。走 300ms 的
+    // morph 的话，合成指针按下的那一刻面板还没长回来，手指会落在空气上。
+    _morph.jumpTo(0);
+    _holdPosition = globalPosition;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // 这一帧里手指已经抬起来了（或者手指换了）：不要再补一次按下，
+      // 否则底栏会卡在按压态上。
+      if (!mounted || _holdPointer != pointer) return;
+      _handoffActive = true;
+      GestureBinding.instance.handlePointerEvent(PointerDownEvent(
+        pointer: _handoffPointerId,
+        device: _handoffDeviceId,
+        kind: PointerDeviceKind.touch,
+        position: _holdPosition,
+      ));
+    });
+  }
+
+  /// 转发真手指的移动给合成指针 —— 底栏的胶囊就是被它拖动的。
+  void _forwardHold(PointerMoveEvent event) {
+    if (event.pointer != _holdPointer) return;
+    _holdPosition = event.position;
+    if (!_handoffActive) return;
+    GestureBinding.instance.handlePointerEvent(PointerMoveEvent(
+      pointer: _handoffPointerId,
+      device: _handoffDeviceId,
+      kind: PointerDeviceKind.touch,
+      position: event.position,
+      delta: event.delta,
+    ));
+  }
+
+  /// 真手指抬起/被取消：把同一次抬起补给合成指针，底栏的弹簧才走完。
+  void _releaseHold(PointerEvent event) {
+    if (event.pointer != _holdPointer) return;
+    if (_handoffActive) {
+      _handoffActive = false;
+      GestureBinding.instance.handlePointerEvent(PointerUpEvent(
+        pointer: _handoffPointerId,
+        device: _handoffDeviceId,
+        kind: PointerDeviceKind.touch,
+        position: event.position,
+      ));
+    }
+    _holdPointer = null;
+  }
+
+  /// 打开筛选与排序面板。
+  ///
+  /// 2026-11-29 用户要求：搜索态右侧那颗从「关闭搜索」改成「筛选」，点开就是
+  /// 原来挂在结果列表最上面的那份筛选排序，而列表里那个入口可以去掉了。
+  ///
+  /// 用半屏底部弹出层而不是整页：改一个条件就想看见结果条数变没变，整页跳转
+  /// 会把「改完到底剩几首」藏在返回之后。
+  Future<void> _openFilterSheet() async {
+    // 键盘先收：面板要占下半屏，键盘留着只会把可点区域挤没。
+    _searchFocus.unfocus();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: .32),
+      builder: (_) => _FilterPanelFrame(
+        activeCount: _filters.count + _levels.length + _difficulties.length,
+        child: AnimatedBuilder(
+          animation: _filterRevision,
+          builder: (_, __) => _filterPanelBody(context),
+        ),
+      ),
+    );
+  }
+
+  /// 筛选面板的内容 —— 原来那张「筛选卡」展开后的全部控件，一件不少。
+  ///
+  /// 用 `SingleChildScrollView` 而不是 `ListView.builder`：这一整块只有几十个
+  /// 控件，却要保证「三栏下拉 + 所有分组」全都在树上 —— 懒构建会在面板刚弹出
+  /// 时漏掉视口外那几栏（小屏 320dp 上直接读成「面板里没有排序」）。
+  Widget _filterPanelBody(BuildContext context) => SingleChildScrollView(
+        key: const ValueKey('filter-sheet'),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // 当前排序组合：面板里改了排序它就跟着变（这一层在 AnimatedBuilder
+            // 里重建），不用退回去看列表才知道现在按什么排的。
+            Text(_sortStatus,
+                style: TextStyle(color: context.inkMuted, fontSize: 12)),
+            const SizedBox(height: 10),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              OutlinedButton(
+                  onPressed: () => _changed(() {
+                        _filters = SongFilters.empty;
+                        _difficulties.clear();
+                        _levels.clear();
+                      }),
+                  child: const Text('清空全部筛选')),
+              OutlinedButton(
+                  onPressed: _resetSortSlots, child: const Text('重置排序')),
+            ]),
+            const SizedBox(height: 12),
+            // 三栏对应游戏里三组设置，各选一个、可同时生效：
+            // 分类（怎么分段）→ 排序（段内顺序）→ 对手榜（哪项分数）。
+            // 快照里没有数据的项照表格列出来，但灰掉不可选。
+            _sortDropdown<TabGroup>(
+              keyPrefix: 'tab-group',
+              value: _tabGroup,
+              options: TabGroup.values,
+              labelOf: (v) => v.label,
+              enabledOf: (v) => v.available,
+              onChanged: _query.trim().isNotEmpty
+                  ? null
+                  : (v) => _changed(() => _tabGroup = v),
+            ),
+            _sortDropdown<TabSort>(
+              keyPrefix: 'tab-sort',
+              value: _tabSort,
+              options: TabSort.values,
+              labelOf: (v) => v.label,
+              enabledOf: (v) => v.available,
+              onChanged: _query.trim().isNotEmpty
+                  ? null
+                  : (v) => _changed(() => _tabSort = v),
+            ),
+            _sortDropdown<RivalScore>(
+              keyPrefix: 'rival-score',
+              value: _rivalScore,
+              options: RivalScore.values,
+              labelOf: (v) => v.label,
+              enabledOf: (v) => v.available,
+              onChanged: _query.trim().isNotEmpty
+                  ? null
+                  : (v) => _changed(() => _rivalScore = v),
+            ),
+            const AppSectionTitle('难度'),
+            Wrap(spacing: 6, children: [
+              for (var i = 0; i < 5; i++)
+                FilterChip(
+                    // 选中只变底色，不加对勾（2026-11-29 用户要求）。
+                    showCheckmark: false,
+                    label: Text(difficultyNames[i]),
+                    selected: _difficulties.contains(i),
+                    onSelected: (yes) => _changed(() =>
+                        yes ? _difficulties.add(i) : _difficulties.remove(i)))
+            ]),
+            _filterGroup('分类', _genres, _filters.genres,
+                (v) => _filters = _filters.copyWith(genres: v)),
+            _filterGroup('版本', _releases, _filters.releaseTags,
+                (v) => _filters = _filters.copyWith(releaseTags: v)),
+            const AppSectionTitle('等级'),
+            Wrap(spacing: 6, children: [
+              for (final level in _levelChoices)
+                FilterChip(
+                    // 选中只变底色，不加对勾（2026-11-29 用户要求）。
+                    showCheckmark: false,
+                    label: Text(level),
+                    selected: _levels.contains(level),
+                    onSelected: (yes) => _changed(
+                        () => yes ? _levels.add(level) : _levels.remove(level)))
+            ]),
+            _characterFilterGroup(
+                _homeCharacters,
+                _otherCharacters,
+                _filters.characters,
+                (v) => _filters = _filters.copyWith(characters: v)),
+          ],
+        ),
+      );
 
   Widget _filterGroup(String title, List<String> values, Set<String> selected,
           ValueChanged<Set<String>> update) =>
@@ -720,6 +1290,8 @@ class _HomeScreenState extends State<HomeScreen> {
         Wrap(spacing: 6, runSpacing: 4, children: [
           for (final v in values)
             FilterChip(
+                // 选中只变底色，不加对勾（2026-11-29 用户要求）。
+                showCheckmark: false,
                 label: Text(v),
                 selected: selected.contains(v),
                 onSelected: (yes) => _changed(() {
@@ -737,6 +1309,8 @@ class _HomeScreenState extends State<HomeScreen> {
         Wrap(spacing: 6, runSpacing: 4, children: [
           for (final v in values)
             FilterChip(
+                // 选中只变底色，不加对勾（2026-11-29 用户要求）。
+                showCheckmark: false,
                 label: Text(v),
                 selected: selected.contains(v),
                 onSelected: (yes) => _changed(() {
@@ -764,7 +1338,8 @@ class _HomeScreenState extends State<HomeScreen> {
     return '曲库是空的';
   }
 
-  Widget _buildResults(Dataset? dataset, List<SongGroup> groups) {
+  Widget _buildResults(Dataset? dataset, List<SongGroup> groups,
+      {required double searchBarClearance}) {
     final results = [for (final group in groups) ...group.songs];
     if (dataset == null) {
       return SingleChildScrollView(
@@ -800,11 +1375,23 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
     if (results.isEmpty) {
-      return Center(
-        child: Text(
-          _emptyLabel(dataset),
-          style: TextStyle(color: context.inkFaint),
-        ),
+      final label = Text(
+        _emptyLabel(dataset),
+        style: TextStyle(color: context.inkFaint),
+        textAlign: TextAlign.center,
+      );
+      if (!_searchMode) return Center(child: label);
+      // 搜索态即使 0 首也不能是光秃秃一句「没有匹配」：筛选入口现在在底栏
+      // 右侧那颗圆钮上（2026-11-29 起），但用户得看得见「筛过头了，去改条件」
+      // 这条提示，否则只会以为曲库里没有这首歌。
+      return ListView(
+        // 一滚就收键盘：搜索栏靠焦点决定「三段式 / 胶囊吃满」，键盘不收起
+        // 就回不到三段式那一态（回主页的九宫格在那一态里）。
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: EdgeInsets.fromLTRB(15, 24, 15, searchBarClearance),
+        children: [
+          SizedBox(height: 160, child: Center(child: label)),
+        ],
       );
     }
     final reasons = _query.isEmpty
@@ -822,6 +1409,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _prefetchAhead(results, 0, extent);
     }
     // 组头和卡片拍平到同一个 ListView：分组标题跟着列表一起滚，不单独吸顶。
+    //
+    // 搜索态以前在这里插一张「筛选卡」当首项，2026-11-29 用户要求把它撤掉：
+    // 筛选改由底栏右侧那颗圆钮打开（半屏弹出层），列表首项不再占用。
     final items = <Object>[];
     for (final group in groups) {
       if (group.label.isNotEmpty) {
@@ -840,6 +1430,8 @@ class _HomeScreenState extends State<HomeScreen> {
       child: ListView.builder(
         key: const PageStorageKey("song-list"),
         controller: _listController,
+        // 同上：滚动即收键盘，搜索栏才能退回三段式。
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         itemCount: items.length,
         // **1.5 屏**而不是 3 屏。这张卡的构建成本不低（IntrinsicHeight 一次
         // 预测量 + 两个 WordSafeText 各自跑 TextPainter + 平铺电路纹理），
@@ -853,7 +1445,12 @@ class _HomeScreenState extends State<HomeScreen> {
             // 底栏高度 + 底边距 + 16dp 呼吸位。以前这里借的是旧圆钮的
             // `BottomControls.bottom`，换成导航栏后两者不再相关：顶部留白
             // 由 SafeArea 保证，这里只需固定一份让首屏不贴边。
-            LiquidGlassBar.clearance(context)),
+            //
+            // 搜索态换成搜索栏的避让量：那条栏拉伸到屏幕两端、高度相同，
+            // 但底边距不一样（键盘弹起时只有 10dp 的缝）。
+            _searchMode
+                ? searchBarClearance
+                : LiquidGlassBar.clearance(context)),
         itemBuilder: (context, index) {
           final item = items[index];
           if (item is ({String label, int count})) {
@@ -876,13 +1473,31 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _openB50() => Navigator.of(context).push(
+        AppRoute(builder: (_) => B50Screen(dataset: widget.dataset)),
+      );
+
   void _openSettings() => Navigator.of(context).push(
         AppRoute(
           builder: (_) => SettingsScreen(
               scheme: widget.scheme,
               onChange: widget.onScheme,
               themeMode: widget.themeMode,
-              onThemeMode: widget.onThemeMode),
+              onThemeMode: widget.onThemeMode,
+              dataSection: ValueListenableBuilder<int>(
+                valueListenable: _libraryTick,
+                builder: (_, tick, __) => DataUpdateSection(
+                  dataset: widget.dataset,
+                  status: widget.status,
+                  error: widget.error,
+                  busy: widget.busy,
+                  progress: widget.progress,
+                  revision: widget.revision,
+                  onUpdate: widget.onUpdate,
+                  onClear: widget.onClear,
+                  loadBytes: widget.loadLocalBytes,
+                ),
+              )),
         ),
       );
   void _openAbout() => Navigator.of(context).push(
@@ -907,119 +1522,101 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 }
 
-class _SearchInput extends StatelessWidget {
-  const _SearchInput({
-    required this.controller,
-    required this.onChanged,
-    required this.onClear,
-  });
-  final TextEditingController controller;
-  final ValueChanged<String> onChanged;
-  final VoidCallback onClear;
+/// 筛选与排序面板的外框：半屏、圆角、顶部一条品红（和 App 里其他面板同一族）。
+///
+/// 2026-11-29 用户选定「半屏底部弹出面板」：从底部滑出、盖住下半屏，上半屏仍
+/// 看得见结果；点遮罩或下滑收起。内容由调用方给（`_filterPanelBody`），
+/// 每次改动通过 `AnimatedBuilder` 重建，选中态立刻跟手。
+class _FilterPanelFrame extends StatelessWidget {
+  const _FilterPanelFrame({required this.child, required this.activeCount});
+
+  final Widget child;
+
+  /// 当前生效的筛选条数：标题右侧那行「已选 N 项」，0 项就不显示。
+  final int activeCount;
+
   @override
   Widget build(BuildContext context) => Container(
-        constraints: const BoxConstraints(minHeight: AppTokens.controlHeight),
+        // 0.78 屏高：再多会把结果区完全盖死，再少装不下「分类 + 版本 + 等级 +
+        // 角色 + 三栏排序」这一长串（内容本身可滚，高度只是给个舒服的起点）。
+        height: MediaQuery.sizeOf(context).height * .78,
         decoration: BoxDecoration(
-          color: context.controlSurface,
-          border: Border.all(color: context.outline, width: 1.5),
+          color: context.canvas,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+          border: const Border(
+              top: BorderSide(color: AppPalette.magenta, width: 4)),
         ),
-        child: Row(
-          children: [
-            const SizedBox(width: 12),
-            Expanded(
-              child: TextField(
-                controller: controller,
-                onChanged: onChanged,
-                decoration: InputDecoration(
-                  border: InputBorder.none,
-                  hintText: '曲名／读音／别名／ID',
-                  // 默认 hint 单行：320 宽 + 2.0 字号下会截成「曲名／读音／别…」。
-                  // 放宽到两行，整句提示都能看到。
-                  hintMaxLines: 2,
-                  hintStyle: TextStyle(
-                      fontSize: AppTokens.controlFontSize,
-                      color: context.cardMuted),
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 12),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 抓手：只有视觉作用（真正的下滑关闭由 modal 自己提供）。
+              Padding(
+                padding: const EdgeInsets.only(top: 10, bottom: 6),
+                child: Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: context.outline,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
                 ),
-                style: TextStyle(
-                    fontSize: 14,
-                    color: context.cardInk,
-                    fontWeight: FontWeight.bold),
               ),
-            ),
-            if (controller.text.isEmpty)
-              Container(
-                  width: 40,
-                  height: 46,
-                  color: context.isDark ? AppPalette.cardActive : Colors.white,
-                  child: Icon(Icons.search, size: 20, color: context.ink)),
-            if (controller.text.isNotEmpty)
-              IconButton(
-                onPressed: onClear,
-                tooltip: '清除搜索',
-                icon: Icon(Icons.close, size: 20, color: context.cardInk),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+                child: Row(children: [
+                  const Text('筛选与排序',
+                      style:
+                          TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                  if (activeCount > 0) ...[
+                    const SizedBox(width: 8),
+                    Text('已选 $activeCount 项',
+                        style:
+                            TextStyle(fontSize: 13, color: context.inkMuted)),
+                  ],
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('完成'),
+                  ),
+                ]),
               ),
-          ],
+              Expanded(child: child),
+            ],
+          ),
         ),
       );
 }
 
-/// 长按复制的统一反馈：先写剪贴板，再在底部弹一条短提示。
+/// 长按复制的统一反馈：写剪贴板 + 一次短震动 + 一根玻璃胶囊提示。
 ///
-/// 连续长按多首曲目时，前一条还在退场就会叠上第二条 —— 先 `hideCurrentSnackBar`
-/// 把上一条收掉，否则提示会排成一条队列慢慢往下滚。
-void _copyToClipboard(BuildContext context, String text, String label) {
+/// 提示**不是弹窗**（2026-11-27 用户要求）：外观沿用底栏搜索键那套液态玻璃，
+/// 在中下部浮现约 1 秒，且完全惰性 —— 点、长按、拖拽都没反应，
+/// 由 `GlassHint` 保证。震动仍然保留（胶囊要抬眼才看得见）。
+void _copyToClipboard(String text, String label) {
   Clipboard.setData(ClipboardData(text: text));
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(
-      content: Text('已复制$label'),
-      duration: const Duration(milliseconds: 1200),
-      // floating 而非贴底：底栏是浮在内容上的，贴底的提示会压在玻璃上。
-      behavior: SnackBarBehavior.floating,
-      margin: const EdgeInsets.fromLTRB(16, 0, 16, 110),
-    ));
+  HapticFeedback.mediumImpact();
+  glassHint.show('已复制 $label');
 }
 
-/// 详情页长按复制的正文。
+/// 详情页的复制口径：**长按哪一项就只复制哪一项**。
 ///
-/// 只写有值的字段：残缺条目（例如只有 id 与曲名的）不会输出「分类：—」这种
-/// 空行。难度按可玩谱面顺序排，难度段与其它信息之间空一行。
-String _songClipText(Song song) {
-  final lines = <String>[song.title];
-  if (song.titleKana != null) lines.add(song.titleKana!);
-  if ((song.artist ?? '').trim().isNotEmpty) lines.add(song.artist!.trim());
-  lines.add('');
+/// 缺值（null、空串、界面上的占位「—」）一律不挂手势 —— 复制一个「—」既没
+/// 意义也容易让人以为拿到了数据。返回 null 就是「这块不可长按」。
+VoidCallback? _copyCallback(String? text, String label) {
+  final value = text?.trim();
+  if (value == null || value.isEmpty || value == '—') return null;
+  return () => _copyToClipboard(value, label);
+}
 
-  void put(String name, String? value) {
-    if (value == null || value.trim().isEmpty) return;
-    lines.add('$name：$value');
-  }
-
-  put('分类', song.genre);
-  put('版本', song.releaseTag);
-  put('BPM', song.bpm?.toString());
-  final charts = song.playableCharts;
-  if (charts.isNotEmpty) {
-    lines.add('');
-    for (final chart in charts) {
-      final name = difficultyNames[chart.difficulty.clamp(0, 4)];
-      final notes = chart.noteCount == null ? '' : '（${chart.noteCount} notes）';
-      lines.add('$name ${song.displayLevel(chart)}$notes');
-    }
-  }
-  final enemy = [
-    if (song.character != null) song.character!,
-    if (song.enemyLevel != null) 'Lv ${song.enemyLevel}',
-    if (song.enemyType != null) song.enemyType!,
-  ].join(' ');
-  if (enemy.isNotEmpty) {
-    lines.add('');
-    lines.add('对战角色：$enemy');
-  }
-  put('更新日期', song.dateAdded);
-  return lines.join('\n');
+/// 给一段已有的内容挂上自己的复制手势（值缺失时原样返回，不加手势）。
+Widget _copyable(String? text, String label, Widget child) {
+  final onLongPress = _copyCallback(text, label);
+  if (onLongPress == null) return child;
+  return AppLongPress(onLongPress: onLongPress, child: child);
 }
 
 class SongCardView extends StatelessWidget {
@@ -1053,7 +1650,7 @@ class SongCardView extends StatelessWidget {
         6;
     final fonts = FontRoles.of(context);
     final fallback =
-        fonts.content == 'Official' ? const ['MPLUS1p', 'MiSans'] : null;
+        fonts.content == 'Official' ? const ['MPLUS1p'] : null;
     final minimum = height ?? (narrow ? 215.0 : 231.6875);
     // 作者名不截断（11-02 定的规矩），但长名单会把卡片撑到接近整屏：
     // 320@1.6 下 131 字符那首高 735dp，屏高才 844。按数据集分布只对长串
@@ -1080,237 +1677,259 @@ class SongCardView extends StatelessWidget {
         // 拖进 240ms 的重绘区，这是「起手那一下顿」的直接来源。
         // 隔开后缩放只更新 layer 的 transform，内容不再重画。
         child: RepaintBoundary(
-          child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: onTap,
-            // 长按复制曲名（2026-11-26）。卡片上没有别的长按语义，直接给。
-            onLongPress: () => _copyToClipboard(context, song.title, '曲名'),
-            child: ClipPath(
-              clipper: const _SongCardClipper(18),
-              child: CustomPaint(
-                foregroundPainter: ChamferOutlinePainter(
-                  18,
-                  context.outline,
-                  1,
-                ),
-                child: Container(
-                  key: ValueKey('card-${song.id}'),
-                  constraints: BoxConstraints(minHeight: minimum),
-                  decoration: BoxDecoration(
-                      color: context.card, image: context.cardCircuit),
-                  child: IntrinsicHeight(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                        Expanded(
-                            child: Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(12, 12, 12, 12),
-                                child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Container(
-                                          key: ValueKey('jacket-${song.id}'),
-                                          width: image,
-                                          height: image,
-                                          decoration: BoxDecoration(
-                                              border: Border.all(
-                                                  color: Colors.black,
-                                                  width: 3)),
-                                          child: _Jacket(
-                                              artwork: song.artwork,
-                                              size: image - 6)),
-                                      SizedBox(width: narrow ? 10 : 12),
-                                      Expanded(
-                                          child: Padding(
-                                              padding: const EdgeInsets.only(
-                                                  right: 6),
-                                              child: Column(
-                                                  key: ValueKey(
-                                                      'info-${song.id}'),
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment.start,
-                                                  children: [
-                                                    Text(song.genre ?? '',
-                                                        style: TextStyle(
-                                                            color: Color(
-                                                                genreColors[song
+          // 长按复制曲名（2026-11-26）。InkWell 的 onLongPress 写死 500ms，
+          // 复制手势统一走 AppLongPress（300ms），所以套在 Material 外面。
+          // 长按先被外层识别 → InkWell 的 tap 在竞技场里被拒，不会误进详情页。
+          child: AppLongPress(
+            onLongPress: () => _copyToClipboard(song.title, '曲名'),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: onTap,
+                child: ClipPath(
+                  clipper: const _SongCardClipper(18),
+                  child: CustomPaint(
+                    foregroundPainter: ChamferOutlinePainter(
+                      18,
+                      context.outline,
+                      1,
+                    ),
+                    child: Container(
+                      key: ValueKey('card-${song.id}'),
+                      constraints: BoxConstraints(minHeight: minimum),
+                      decoration: BoxDecoration(
+                          color: context.card, image: context.cardCircuit),
+                      child: IntrinsicHeight(
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                            Expanded(
+                                child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                        12, 12, 12, 12),
+                                    child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Container(
+                                              key:
+                                                  ValueKey('jacket-${song.id}'),
+                                              width: image,
+                                              height: image,
+                                              decoration: BoxDecoration(
+                                                  border: Border.all(
+                                                      color: Colors.black,
+                                                      width: 3)),
+                                              child: _Jacket(
+                                                  artwork: song.artwork,
+                                                  size: image - 6)),
+                                          SizedBox(width: narrow ? 10 : 12),
+                                          Expanded(
+                                              child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                          right: 6),
+                                                  child: Column(
+                                                      key: ValueKey(
+                                                          'info-${song.id}'),
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        Text(song.genre ?? '',
+                                                            style: TextStyle(
+                                                                color: Color(genreColors[song
                                                                         .genreId] ??
                                                                     AppPalette
                                                                         .magenta
                                                                         .toARGB32()),
-                                                            fontSize: 12,
-                                                            height: 1.4,
-                                                            fontWeight:
-                                                                FontWeight
-                                                                    .bold)),
-                                                    if (song.isNew)
-                                                      Text('NEW',
-                                                          style: TextStyle(
-                                                              color: context
-                                                                  .cardInk,
-                                                              fontSize: 9)),
-                                                    if (reason != null)
-                                                      Text(reason!,
-                                                          style: TextStyle(
-                                                              color: context
-                                                                  .cardMuted,
-                                                              fontSize: 10)),
-                                                    Padding(
-                                                        padding:
-                                                            const EdgeInsets
-                                                                .only(
-                                                                top: 4,
-                                                                bottom: 6),
-                                                        child: WordSafeText(
-                                                            song.title,
-                                                            // 2.0 字号 + 320 宽下「GO!GO!」比文字列
-                                                            // 还宽，原来被硬断成「GO!G / O!」。
-                                                            minScale: .72,
+                                                                fontSize: 12,
+                                                                height: 1.4,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .bold)),
+                                                        if (song.isNew)
+                                                          Text('NEW',
+                                                              style: TextStyle(
+                                                                  color: context
+                                                                      .cardInk,
+                                                                  fontSize: 9)),
+                                                        if (reason != null)
+                                                          Text(reason!,
+                                                              style: TextStyle(
+                                                                  color: context
+                                                                      .cardMuted,
+                                                                  fontSize:
+                                                                      10)),
+                                                        Padding(
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .only(
+                                                                    top: 4,
+                                                                    bottom: 6),
+                                                            child: WordSafeText(
+                                                                song.title,
+                                                                // 2.0 字号 + 320 宽下「GO!GO!」比文字列
+                                                                // 还宽，原来被硬断成「GO!G / O!」。
+                                                                minScale: .72,
+                                                                maxWidth:
+                                                                    textWidth,
+                                                                style: TextStyle(
+                                                                    fontFamily:
+                                                                        fonts
+                                                                            .content,
+                                                                    fontFamilyFallback:
+                                                                        fallback,
+                                                                    color: context
+                                                                        .cardInk,
+                                                                    fontSize:
+                                                                        narrow
+                                                                            ? 17
+                                                                            : 18,
+                                                                    height:
+                                                                        1.35,
+                                                                    fontWeight:
+                                                                        FontWeight
+                                                                            .bold))),
+                                                        WordSafeText(
+                                                            'ARTIST: $artistName',
+                                                            // 长串同样不能拦腰断：`7EVENDAYS⇔HOLIDAYS`
+                                                            // 18 个字符，320@2.0 实测断成
+                                                            // 「HOLIDA / YS」。作者名是次要信息，
+                                                            // 下限放到 .62 也还看得清。
+                                                            minScale: .62,
                                                             maxWidth: textWidth,
                                                             style: TextStyle(
                                                                 fontFamily: fonts
                                                                     .content,
                                                                 fontFamilyFallback:
                                                                     fallback,
+                                                                fontSize:
+                                                                    longArtist
+                                                                        ? 11.5
+                                                                        : 13,
+                                                                height:
+                                                                    longArtist
+                                                                        ? 1.35
+                                                                        : 1.5,
                                                                 color: context
-                                                                    .cardInk,
-                                                                fontSize: narrow
-                                                                    ? 17
-                                                                    : 18,
-                                                                height: 1.35,
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .bold))),
-                                                    WordSafeText(
-                                                        'ARTIST: $artistName',
-                                                        // 长串同样不能拦腰断：`7EVENDAYS⇔HOLIDAYS`
-                                                        // 18 个字符，320@2.0 实测断成
-                                                        // 「HOLIDA / YS」。作者名是次要信息，
-                                                        // 下限放到 .62 也还看得清。
-                                                        minScale: .62,
-                                                        maxWidth: textWidth,
-                                                        style: TextStyle(
-                                                            fontFamily:
-                                                                fonts.content,
-                                                            fontFamilyFallback:
-                                                                fallback,
-                                                            fontSize: longArtist
-                                                                ? 11.5
-                                                                : 13,
-                                                            height: longArtist
-                                                                ? 1.35
-                                                                : 1.5,
-                                                            color: context
-                                                                .cardMuted,
-                                                            fontWeight:
-                                                                context.isDark
+                                                                    .cardMuted,
+                                                                fontWeight: context
+                                                                        .isDark
                                                                     ? FontWeight
                                                                         .w500
                                                                     : FontWeight
                                                                         .w600)),
-                                                  ]))),
-                                    ]))),
-                        Container(
-                            key: ValueKey('levels-${song.id}'),
-                            constraints: const BoxConstraints(minHeight: 48),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 6),
-                            decoration: BoxDecoration(
-                                color: Colors.transparent,
-                                border: Border(
-                                    top: BorderSide(color: context.outline))),
-                            child: Row(children: [
-                              SizedBox(
-                                  width: levelLabelWidth,
-                                  child: Text('LEVEL',
-                                      style: TextStyle(
-                                          fontFamily: fonts.numeric,
-                                          fontSize: 12,
-                                          color: context.cardMuted))),
-                              Expanded(child: Builder(builder: (context) {
-                                final available =
-                                    MediaQuery.sizeOf(context).width -
-                                        30 -
-                                        24 -
-                                        levelLabelWidth;
-                                final items = charts.values.toList();
-                                final columns = math.max(1, items.length);
-                                final cell =
-                                    (available - (columns - 1) * 5) / columns;
-                                return Wrap(
-                                    spacing: 5,
-                                    runSpacing: 6,
-                                    children: [
-                                      for (final chart in items)
-                                        SizedBox(
-                                            width: cell,
-                                            child: Center(
-                                                child: DifficultyRing(
-                                                    chart: chart,
-                                                    label: song
-                                                        .displayLevel(chart))))
-                                    ]);
-                              })),
-                            ])),
-                        Container(
-                            key: ValueKey('character-${song.id}'),
-                            constraints: const BoxConstraints(minHeight: 34),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 7),
-                            decoration: BoxDecoration(
-                                color: Colors.transparent,
-                                border: Border.all(
-                                    color: context.outline, width: 3)),
-                            // 2.0 字号下一行塞不下标签和角色名：Row 只能把
-                            // 「Character : 」压成两行，冒号独占一行很难看。
-                            // 大字号时改成分行排（标签一行、角色名一行），
-                            // 1.0/1.6 仍走原来的单行 Row，视觉不变。
-                            child: scale >= 1.8
-                                ? Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                        Text('Character : ',
-                                            style: TextStyle(
-                                                fontSize: 13,
-                                                height: 1.25,
-                                                color: context.characterMuted)),
-                                        Text(song.character ?? '—',
-                                            style: TextStyle(
-                                                fontSize: 13,
-                                                height: 1.25,
-                                                color: context.characterInk,
-                                                fontWeight: FontWeight.bold)),
-                                      ])
-                                : Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                        Flexible(
-                                            child: Text('Character : ',
+                                                      ]))),
+                                        ]))),
+                            Container(
+                                key: ValueKey('levels-${song.id}'),
+                                constraints:
+                                    const BoxConstraints(minHeight: 48),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 6),
+                                decoration: BoxDecoration(
+                                    color: Colors.transparent,
+                                    border: Border(
+                                        top: BorderSide(
+                                            color: context.outline))),
+                                child: Row(children: [
+                                  SizedBox(
+                                      width: levelLabelWidth,
+                                      child: Text('LEVEL',
+                                          style: TextStyle(
+                                              fontFamily: fonts.numeric,
+                                              fontSize: 12,
+                                              color: context.cardMuted))),
+                                  Expanded(child: Builder(builder: (context) {
+                                    final available =
+                                        MediaQuery.sizeOf(context).width -
+                                            30 -
+                                            24 -
+                                            levelLabelWidth;
+                                    final items = charts.values.toList();
+                                    final columns = math.max(1, items.length);
+                                    final cell =
+                                        (available - (columns - 1) * 5) /
+                                            columns;
+                                    return Wrap(
+                                        spacing: 5,
+                                        runSpacing: 6,
+                                        children: [
+                                          for (final chart in items)
+                                            SizedBox(
+                                                width: cell,
+                                                child: Center(
+                                                    child: DifficultyRing(
+                                                        chart: chart,
+                                                        label:
+                                                            song.displayLevel(
+                                                                chart))))
+                                        ]);
+                                  })),
+                                ])),
+                            Container(
+                                key: ValueKey('character-${song.id}'),
+                                constraints:
+                                    const BoxConstraints(minHeight: 34),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 7),
+                                decoration: BoxDecoration(
+                                    color: Colors.transparent,
+                                    border: Border.all(
+                                        color: context.outline, width: 3)),
+                                // 2.0 字号下一行塞不下标签和角色名：Row 只能把
+                                // 「Character : 」压成两行，冒号独占一行很难看。
+                                // 大字号时改成分行排（标签一行、角色名一行），
+                                // 1.0/1.6 仍走原来的单行 Row，视觉不变。
+                                child: scale >= 1.8
+                                    ? Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                            Text('Character : ',
                                                 style: TextStyle(
                                                     fontSize: 13,
                                                     height: 1.25,
                                                     color: context
-                                                        .characterMuted))),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                            child: Text(song.character ?? '—',
+                                                        .characterMuted)),
+                                            Text(song.character ?? '—',
                                                 style: TextStyle(
                                                     fontSize: 13,
                                                     height: 1.25,
                                                     color: context.characterInk,
                                                     fontWeight:
-                                                        FontWeight.bold))),
-                                      ])),
-                      ])),
+                                                        FontWeight.bold)),
+                                          ])
+                                    : Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                            Flexible(
+                                                child: Text('Character : ',
+                                                    style: TextStyle(
+                                                        fontSize: 13,
+                                                        height: 1.25,
+                                                        color: context
+                                                            .characterMuted))),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                                child: Text(
+                                                    song.character ?? '—',
+                                                    style: TextStyle(
+                                                        fontSize: 13,
+                                                        height: 1.25,
+                                                        color: context
+                                                            .characterInk,
+                                                        fontWeight:
+                                                            FontWeight.bold))),
+                                          ])),
+                          ])),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
           ),
         ),
       ),
@@ -1509,8 +2128,40 @@ class _GroupHeader extends StatelessWidget {
       );
 }
 
+/// 乐曲详情页。
+///
+/// 外层只做一件与内容无关的事：套 `GlassPage`（内容捕获 + 玻璃提示宿主），
+/// 并把左上角的返回钮作为 `overlay` 递进去 —— 那颗钮是玻璃，必须画在捕获层
+/// 之外，否则它折的是自己。页面内容在 [_DetailBody] 里 —— 拆开是为了让详情页
+/// 本身不必变成 Stateful，那个 backdrop 实例的生命周期交给 `GlassPage` 管。
 class DetailScreen extends StatelessWidget {
   const DetailScreen({super.key, required this.song});
+  final Song song;
+
+  @override
+  Widget build(BuildContext context) => GlassPage(
+        child: _DetailBody(song: song),
+        // 返回钮：与主页底栏同一颗 [GlassCircleButton]（同尺寸 52dp、同描边、
+        // 同表面色、同 22dp 图标）。2026-11-29 用户要求「详情页的取消也改为主页
+        // 一样的玻璃样式，注意大小材质效果的一致性」。
+        overlay: (context, backdrop) => Positioned(
+          top: 15,
+          left: 12,
+          child: SafeArea(
+            child: GlassCircleButton(
+              key: const ValueKey('detail-back'),
+              icon: Icons.arrow_back,
+              label: '返回',
+              backdrop: backdrop,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ),
+        ),
+      );
+}
+
+class _DetailBody extends StatelessWidget {
+  const _DetailBody({required this.song});
   final Song song;
   @override
   Widget build(BuildContext context) {
@@ -1524,6 +2175,17 @@ class DetailScreen extends StatelessWidget {
     final stackedHeader = textScale > 1.3;
     // 沿用主页的窄屏与字号规则，详情封面放大 20%。
     final jacketSize = (narrow ? (scale >= 1.8 ? 64.0 : 88.0) : 104.0) * 1.2;
+    // 「对战角色」「标记」都是拼出来的值，界面显示与长按复制必须逐字一致 ——
+    // 两处各拼一遍迟早走样，先算好再共用。
+    final enemyText = [
+      if (song.character != null) song.character!,
+      if (song.enemyLevel != null) 'Lv ${song.enemyLevel}',
+      if (song.enemyType != null) song.enemyType!,
+    ].join(' ／ ');
+    final markText = [
+      if (song.isNew) '新曲',
+      if (song.isBonus) 'ボーナストラック',
+    ].join(' / ');
     return Scaffold(
       body: Stack(
         children: [
@@ -1556,21 +2218,22 @@ class DetailScreen extends StatelessWidget {
                     ],
                   ),
                 const SizedBox(height: 16),
-                // 长按这一块（版本 / BPM / 分类）复制整首歌的信息，与曲名区
-                // 同一份文本 —— 手指落在哪儿都能复制到同样的东西。
-                GestureDetector(
-                  onLongPress: () =>
-                      _copyToClipboard(context, _songClipText(song), '曲目信息'),
-                  child: Chamfer(
-                    fill: AppPalette.card,
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      children: [
-                        AppInfoRow('版本', song.releaseTag ?? '—'),
-                        AppInfoRow('BPM', song.bpm?.toString() ?? '—'),
-                        AppInfoRow('分类', song.genre ?? '—'),
-                      ],
-                    ),
+                // 每一行各复制各的：长按「版本」只拿版本号，长按「BPM」只拿数字。
+                Chamfer(
+                  fill: AppPalette.card,
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    children: [
+                      AppInfoRow('版本', song.releaseTag ?? '—',
+                          onLongPress: _copyCallback(song.releaseTag, '版本')),
+                      AppInfoRow('ID', song.id,
+                          onLongPress: _copyCallback(song.id, 'ID')),
+                      AppInfoRow('BPM', song.bpm?.toString() ?? '—',
+                          onLongPress:
+                              _copyCallback(song.bpm?.toString(), 'BPM')),
+                      AppInfoRow('分类', song.genre ?? '—',
+                          onLongPress: _copyCallback(song.genre, '分类')),
+                    ],
                   ),
                 ),
                 const _Section(title: 'CHARTS', name: '难度'),
@@ -1578,7 +2241,22 @@ class DetailScreen extends StatelessWidget {
                   const Text('当前数据集中没有可用谱面。')
                 else
                   for (final chart in charts)
-                    _ChartDetail(chart: chart, label: song.displayLevel(chart)),
+                    _ChartDetail(
+                      chart: chart,
+                      label: song.displayLevel(chart),
+                      onView: chart.chartLink == null
+                          ? null
+                          : () => Navigator.of(context).push(
+                                AppRoute(
+                                    builder: (_) => ChartViewScreen(
+                                          title: song.title,
+                                          layers:
+                                              chartLayersFor(chart.chartLink),
+                                          label: difficultyNames[
+                                              chart.difficulty.clamp(0, 4)],
+                                        )),
+                              ),
+                    ),
                 if (song.aliases.isNotEmpty) ...[
                   const _Section(title: 'ALIASES', name: '别名'),
                   Wrap(
@@ -1586,12 +2264,16 @@ class DetailScreen extends StatelessWidget {
                     runSpacing: 8,
                     children: [
                       for (final alias in song.aliases)
-                        Chamfer(
-                          fill: AppPalette.card,
-                          padding: const EdgeInsets.all(9),
-                          child: Text(
-                            alias,
-                            style: TextStyle(color: context.cardInk),
+                        _copyable(
+                          alias,
+                          '别名',
+                          Chamfer(
+                            fill: AppPalette.card,
+                            padding: const EdgeInsets.all(9),
+                            child: Text(
+                              alias,
+                              style: TextStyle(color: context.cardInk),
+                            ),
                           ),
                         ),
                     ],
@@ -1615,31 +2297,29 @@ class DetailScreen extends StatelessWidget {
                     child: Column(
                       children: [
                         if (song.chapter != null)
-                          AppInfoRow('章节', song.chapter!),
+                          AppInfoRow('章节', song.chapter!,
+                              onLongPress: _copyCallback(song.chapter, '章节')),
                         if (song.character != null ||
                             song.enemyLevel != null ||
                             song.enemyType != null)
                           AppInfoRow(
                             '对战角色',
-                            [
-                              if (song.character != null) song.character!,
-                              if (song.enemyLevel != null)
-                                'Lv ${song.enemyLevel}',
-                              if (song.enemyType != null) song.enemyType!,
-                            ].join(' ／ '),
+                            enemyText,
+                            onLongPress: _copyCallback(enemyText, '对战角色'),
                           ),
                         if (song.dateAdded != null)
-                          AppInfoRow('更新日期', song.dateAdded!),
+                          AppInfoRow('更新日期', song.dateAdded!,
+                              onLongPress:
+                                  _copyCallback(song.dateAdded, '更新日期')),
                         if (song.isNew || song.isBonus)
                           AppInfoRow(
                             '标记',
-                            [
-                              if (song.isNew) '新曲',
-                              if (song.isBonus) 'ボーナストラック',
-                            ].join(' / '),
+                            markText,
+                            onLongPress: _copyCallback(markText, '标记'),
                           ),
                         if (song.copyright != null)
-                          AppInfoRow('版权', song.copyright!),
+                          AppInfoRow('版权', song.copyright!,
+                              onLongPress: _copyCallback(song.copyright, '版权')),
                       ],
                     ),
                   ),
@@ -1659,29 +2339,8 @@ class DetailScreen extends StatelessWidget {
               ],
             ),
           ),
-          Positioned(
-            top: 15,
-            left: 12,
-            child: SafeArea(
-                child: Semantics(
-              button: true,
-              label: '返回',
-              // 网页端 `.fabback:active` 是 .94，同一个返回钮两边手感一致。
-              child: PressScale(
-                scale: .94,
-                child: InkWell(
-                  onTap: () => Navigator.pop(context),
-                  child: Chamfer(
-                    size: 7,
-                    fill: AppPalette.card,
-                    padding: const EdgeInsets.all(14),
-                    child: Icon(Icons.arrow_back,
-                        color: context.cardInk, size: 20),
-                  ),
-                ),
-              ),
-            )),
-          ),
+          // 返回钮已经搬到 `GlassPage.overlay` 那一层（玻璃要画在捕获层之外），
+          // 这里不再有底部/角落控件。
         ],
       ),
     );
@@ -1689,7 +2348,8 @@ class DetailScreen extends StatelessWidget {
 
   /// 曲名 / 读音 / 作者三行：横排时挤在封面右侧，大字号堆叠时占满整行。
   ///
-  /// 整块可长按复制 —— 手指落在曲名或作者上都算「长按这首歌」。
+  /// 三行各自可长按，各复制各的：压曲名拿曲名，压读音拿读音，压作者拿作者。
+  /// 不再「整块复制整首歌」—— 想只要一个曲名的人不该在剪贴板里收到一屏信息。
   ///
   /// `fitTitle` 用于堆叠布局：曲名占满整行后仍可能差几个像素放不下，
   /// 「GO!GO!ラブリズム♥」会把结尾的 ♥ 挤到单独一行（实测 390@1.6 就是这样）。
@@ -1702,64 +2362,72 @@ class DetailScreen extends StatelessWidget {
       color: context.isDark ? context.ink : context.cardInk,
       fontWeight: FontWeight.bold,
     );
-    final block = Column(
+    final artist = (song.artist ?? '').trim();
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (fitTitle)
-          LayoutBuilder(builder: (context, constraints) {
-            final painter = TextPainter(
-              text: TextSpan(text: song.title, style: titleStyle),
-              textDirection: TextDirection.ltr,
-              maxLines: 1,
-              textScaler: MediaQuery.textScalerOf(context),
-            )..layout();
-            final ratio =
-                painter.width <= 0 ? 1.0 : constraints.maxWidth / painter.width;
-            painter.dispose();
-            // 缩一点点就能放下 → 单行缩放，避免 ♥ 之类被挤到第二行。
-            // 但需要缩到 70% 以下说明曲名太长（数据集里最长 52 字符），
-            // 硬缩会让标题比正文还小，标题层级倒挂；这种情况宁可排两行。
-            if (ratio >= .7) {
-              return FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(song.title, style: titleStyle),
-              );
-            }
-            // 缩太多就放弃单行，改为完整换行 —— 曲名同样不 ellipsis。
-            return WordSafeText(
-              song.title,
-              style: titleStyle,
-              maxWidth: constraints.maxWidth,
-            );
-          })
-        else
-          WordSafeText(song.title, style: titleStyle),
+        _copyable(
+          song.title,
+          '曲名',
+          fitTitle
+              ? LayoutBuilder(builder: (context, constraints) {
+                  final painter = TextPainter(
+                    text: TextSpan(text: song.title, style: titleStyle),
+                    textDirection: TextDirection.ltr,
+                    maxLines: 1,
+                    textScaler: MediaQuery.textScalerOf(context),
+                  )..layout();
+                  final ratio = painter.width <= 0
+                      ? 1.0
+                      : constraints.maxWidth / painter.width;
+                  painter.dispose();
+                  // 缩一点点就能放下 → 单行缩放，避免 ♥ 之类被挤到第二行。
+                  // 但需要缩到 70% 以下说明曲名太长（数据集里最长 52 字符），
+                  // 硬缩会让标题比正文还小，标题层级倒挂；这种情况宁可排两行。
+                  if (ratio >= .7) {
+                    return FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(song.title, style: titleStyle),
+                    );
+                  }
+                  // 缩太多就放弃单行，改为完整换行 —— 曲名同样不 ellipsis。
+                  return WordSafeText(
+                    song.title,
+                    style: titleStyle,
+                    maxWidth: constraints.maxWidth,
+                  );
+                })
+              : WordSafeText(song.title, style: titleStyle),
+        ),
         if (song.titleKana != null)
-          Text(
-            song.titleKana!,
-            style: TextStyle(
-              color: context.isDark ? context.inkMuted : context.cardMuted,
-              fontFamily: fonts.content,
+          _copyable(
+            song.titleKana,
+            '读音',
+            Text(
+              song.titleKana!,
+              style: TextStyle(
+                color: context.isDark ? context.inkMuted : context.cardMuted,
+                fontFamily: fonts.content,
+              ),
             ),
           ),
         // 作者名一律完整显示，不截断 —— 和列表卡片同一规矩（11-02 定）。
         // 数据集里最长一条 131 字符（曲：…／歌：…[CV：…]），320@1.6 会占掉
         // 大半屏、把谱面区挤出首屏；这是完整换来的代价，已确认接受。
         // 空串仍不渲染，省掉一个空行。
-        if ((song.artist ?? '').trim().isNotEmpty)
-          WordSafeText(
-            song.artist!.trim(),
-            minScale: .62,
-            style: TextStyle(
-                color: context.isDark ? context.inkFaint : context.cardFaint),
+        if (artist.isNotEmpty)
+          _copyable(
+            artist,
+            '作者',
+            WordSafeText(
+              artist,
+              minScale: .62,
+              style: TextStyle(
+                  color: context.isDark ? context.inkFaint : context.cardFaint),
+            ),
           ),
       ],
-    );
-    return GestureDetector(
-      onLongPress: () =>
-          _copyToClipboard(context, _songClipText(song), '曲目信息'),
-      child: block,
     );
   }
 
@@ -1771,20 +2439,86 @@ class DetailScreen extends StatelessWidget {
     return GestureDetector(
       key: const ValueKey('detail-jacket'),
       onTap: () => Navigator.of(context).push(
-        AppRoute(builder: (_) => _JacketViewer(artwork: artwork)),
+        // 全屏页也要有 backdrop：保存成功的提示是一根玻璃胶囊。
+        // dark: true —— 这页是黑底，浅色主题下那颗胶囊得按深色画，
+        // 否则黑字压在纯黑上看不见。
+        AppRoute(
+            builder: (_) =>
+                GlassPage(dark: true, child: _JacketViewer(artwork: artwork))),
       ),
       child: image,
     );
   }
 }
 
-/// 曲绘的全屏查看页：黑底、可双指放大，点任意处或右上角关闭。
+/// 曲绘的全屏查看页：黑底、可双指放大，点任意处或右上角关闭，右上角可保存。
 ///
 /// 复用 `_Jacket` 而不是自己再写一份 `CachedNetworkImage` —— 换线路重试、
 /// 缓存键、按尺寸解码那套逻辑都在里面，重复一遍必然走样。
-class _JacketViewer extends StatelessWidget {
+class _JacketViewer extends StatefulWidget {
   const _JacketViewer({required this.artwork});
   final String artwork;
+
+  @override
+  State<_JacketViewer> createState() => _JacketViewerState();
+}
+
+/// 曲绘原始字节的取法。
+///
+/// 默认实现走 `DefaultCacheManager`：与卡片、详情页共用同一份磁盘缓存
+/// （`cacheKey = artwork`），命中时不发网络请求，没命中它自己下载，
+/// 多条线路依次试、全挂才算失败。
+///
+/// 做成可替换的变量只为测试 —— 真实实现必须有网络和磁盘，用例里没法跑。
+@visibleForTesting
+JacketBytesLoader jacketBytesLoader = _loadJacketBytes;
+
+typedef JacketBytesLoader = Future<Uint8List> Function(String artwork);
+
+Future<Uint8List> _loadJacketBytes(String artwork) async {
+  final cache = DefaultCacheManager();
+  Object? last;
+  for (final base in jacketBases) {
+    try {
+      final file = await cache.getSingleFile('$base$artwork', key: artwork);
+      return await file.readAsBytes();
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw last ?? Exception('no jacket source');
+}
+
+class _JacketViewerState extends State<_JacketViewer> {
+  /// 保存中，防连点（一次保存要先取图、再写进相册，几百毫秒到几秒）。
+  bool _saving = false;
+
+  String get _artwork => widget.artwork;
+
+  /// 存进相册。位置是 `Pictures/Ongeki Crate/`（Android 走 MediaStore，
+  /// 相册与文件管理器都看得见）。
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    glassHint.show('正在保存…');
+    try {
+      if (!await Gal.hasPermission(toAlbum: true) &&
+          !await Gal.requestPermission(toAlbum: true)) {
+        glassHint.show('没有存储权限，无法保存');
+        return;
+      }
+      final bytes = await jacketBytesLoader(_artwork);
+      final name = _artwork.replaceAll(RegExp(r'\.[A-Za-z0-9]+$'), '');
+      await Gal.putImageBytes(bytes,
+          album: 'Ongeki Crate', name: 'ongeki-$name');
+      glassHint.show('已保存到相册');
+    } catch (e) {
+      glassHint.show('保存失败');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -1807,7 +2541,7 @@ class _JacketViewer extends StatelessWidget {
                               constraints.maxHeight,
                             ) -
                             24;
-                        return _Jacket(artwork: artwork, size: side);
+                        return _Jacket(artwork: _artwork, size: side);
                       }),
                     ),
                   ),
@@ -1819,22 +2553,20 @@ class _JacketViewer extends StatelessWidget {
             top: 12,
             right: 12,
             child: SafeArea(
-              child: Semantics(
-                button: true,
-                label: '关闭',
-                child: InkWell(
-                  onTap: () => Navigator.pop(context),
-                  customBorder: const CircleBorder(),
-                  child: Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: const BoxDecoration(
-                      color: Color(0x66000000),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.close, color: Colors.white, size: 22),
-                  ),
+              child: Row(children: [
+                _ViewerButton(
+                  semantics: '保存图片',
+                  icon: Icons.download_rounded,
+                  busy: _saving,
+                  onTap: _save,
                 ),
-              ),
+                const SizedBox(width: 8),
+                _ViewerButton(
+                  semantics: '关闭',
+                  icon: Icons.close,
+                  onTap: () => Navigator.pop(context),
+                ),
+              ]),
             ),
           ),
         ],
@@ -1843,94 +2575,168 @@ class _JacketViewer extends StatelessWidget {
   }
 }
 
+/// 全屏页右上角的圆形钮（关闭 / 保存）。半透明黑底，压在曲绘上仍看得清。
+class _ViewerButton extends StatelessWidget {
+  const _ViewerButton({
+    required this.semantics,
+    required this.icon,
+    required this.onTap,
+    this.busy = false,
+  });
+
+  final String semantics;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        enabled: !busy,
+        label: semantics,
+        child: InkWell(
+          onTap: busy ? null : onTap,
+          customBorder: const CircleBorder(),
+          child: Container(
+            width: 42,
+            height: 42,
+            alignment: Alignment.center,
+            decoration: const BoxDecoration(
+              color: Color(0x66000000),
+              shape: BoxShape.circle,
+            ),
+            child: busy
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation(Colors.white),
+                    ),
+                  )
+                : Icon(icon, color: Colors.white, size: 22),
+          ),
+        ),
+      );
+}
+
 class _ChartDetail extends StatelessWidget {
-  const _ChartDetail({required this.chart, required this.label});
+  const _ChartDetail({required this.chart, required this.label, this.onView});
   final Chart chart;
   final String label;
+  final VoidCallback? onView;
+
+  /// 物量 / 铃铛，两处（界面行与复制文本）共用同一份，避免显示与复制不一致。
+  List<String> get _counts => [
+        if (chart.noteCount != null) '物量 ${chart.noteCount}',
+        if (chart.bells != null) '铃铛 ${chart.bells}',
+      ];
+
+  /// 长按这张谱面卡复制的内容：难度 + 定数 · 物量/铃铛 · 谱师。
+  ///
+  /// 单行、`·` 分隔 —— 粘到聊天框里一眼能读，也不会像原来的整首复制那样
+  /// 复制「另一个难度」的信息。
+  String get _clipText {
+    final designer = (chart.designer ?? '').trim();
+    return [
+      '${difficultyNames[chart.difficulty.clamp(0, 4)]} $label',
+      if (_counts.isNotEmpty) _counts.join(' '),
+      if (designer.isNotEmpty) '谱师 $designer',
+    ].join(' · ');
+  }
+
   @override
   Widget build(BuildContext context) {
     final designer = (chart.designer ?? '').trim();
-    final counts = [
-      if (chart.noteCount != null) '物量 ${chart.noteCount}',
-      if (chart.bells != null) '铃铛 ${chart.bells}',
-    ];
+    final counts = _counts;
+    final name = difficultyNames[chart.difficulty.clamp(0, 4)];
     final textScale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0);
     final attributeStyle = TextStyle(
       color: context.cardMuted,
       fontSize: AppTokens.captionFontSize,
       height: 1.7,
     );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Chamfer(
-        fill: AppPalette.card,
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          children: [
-            Container(
-              width: 5,
-              height: 42,
-              color: difficultyTones[chart.difficulty.clamp(0, 4)],
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    difficultyNames[chart.difficulty.clamp(0, 4)],
-                    style: TextStyle(
-                      color: context.cardInk,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  if (designer.isNotEmpty)
-                    SizedBox(
-                      width: double.infinity,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          '谱师 $designer',
-                          maxLines: 1,
-                          softWrap: false,
-                          style: attributeStyle,
-                        ),
+    return AppLongPress(
+      onLongPress: () => _copyToClipboard(
+          _clipText, '${difficultyNames[chart.difficulty.clamp(0, 4)]} 谱面'),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Chamfer(
+          fill: AppPalette.card,
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Container(
+                width: 5,
+                height: 42,
+                color: difficultyTones[chart.difficulty.clamp(0, 4)],
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: TextStyle(
+                        color: context.cardInk,
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
-                  if (counts.isNotEmpty)
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 2,
-                      children: [
-                        for (final count in counts)
-                          WordSafeText(count, style: attributeStyle),
-                      ],
-                    ),
-                  if (designer.isEmpty && counts.isEmpty)
-                    Text('暂无谱面信息', style: attributeStyle),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            // 等级文字宽度随内容变（「3」与「11.8」差 28dp），会把左侧副信息的
-            // 可用宽度也带着变，于是四张卡片的换行位置各不相同 —— 320 宽截图里
-            // BASIC/ADVANCED 一行放得下、EXPERT 的「物量 685」却被 8+ 挤断。
-            // 固定一列宽度（随字号缩放），四张卡片的文字区就对齐了。
-            SizedBox(
-              width: 46 * textScale,
-              child: Text(
-                label,
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                  color: context.cardInk,
-                  fontFamily: FontRoles.of(context).numeric,
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
+                    if (designer.isNotEmpty)
+                      SizedBox(
+                        width: double.infinity,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '谱师 $designer',
+                            maxLines: 1,
+                            softWrap: false,
+                            style: attributeStyle,
+                          ),
+                        ),
+                      ),
+                    if (counts.isNotEmpty)
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 2,
+                        children: [
+                          for (final count in counts)
+                            WordSafeText(count, style: attributeStyle),
+                        ],
+                      ),
+                    if (designer.isEmpty && counts.isEmpty)
+                      Text('暂无谱面信息', style: attributeStyle),
+                    if (onView != null)
+                      TextButton.icon(
+                        onPressed: onView,
+                        icon: const Icon(Icons.grid_on_rounded, size: 18),
+                        label: const Text('查看谱面'),
+                      ),
+                  ],
                 ),
               ),
-            ),
-          ],
+              const SizedBox(width: 8),
+              // 等级文字宽度随内容变（「3」与「11.8」差 28dp），会把左侧副信息的
+              // 可用宽度也带着变，于是四张卡片的换行位置各不相同 —— 320 宽截图里
+              // BASIC/ADVANCED 一行放得下、EXPERT 的「物量 685」却被 8+ 挤断。
+              // 固定一列宽度（随字号缩放），四张卡片的文字区就对齐了。
+              SizedBox(
+                width: 46 * textScale,
+                child: Text(
+                  label,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    color: context.cardInk,
+                    fontFamily: FontRoles.of(context).numeric,
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -21,6 +21,66 @@ const dataBases = <String>[
   'https://raw.githubusercontent.com/hasegawa-tsumugi/otoge-db/main/ongeki/data/music-ex.json',
 ];
 
+/// 保持 Dataset API，额外携带本次检查是否安装了新数据。
+class CheckedDataset extends Dataset {
+  CheckedDataset(Dataset dataset, {required this.updated})
+      : super(dataset.songs, meta: dataset.meta);
+
+  final bool updated;
+}
+
+enum DataUpdateCheck { available, latest, unknown, failed }
+
+/// 上一次成功安装时上游给出的「同源指纹」。
+///
+/// 只记 ETag 不够：jsDelivr 一类线路可能不发 ETag，或者发的是弱 ETag；
+/// 这时还得有字节数与 Last-Modified 才能判断「到底变没变」。
+///
+/// **线路必须一起记**（[url]）。各家的 ETag 口径不一样，实测同一份文件
+/// jsDelivr 给弱 ETag `W/"194620-47007985bd6c1c6f"`（大小+时间戳），
+/// raw.githubusercontent 给强哈希 `"7359e9a1…"`。只存 ETag、固定拿第一条
+/// 线路去比的话，一旦某次是回退线路装成功的，存下来的值永远对不上，
+/// 之后每次冷启都白下一次 —— 正好把这个优化抵消掉。
+class UpstreamFingerprint {
+  const UpstreamFingerprint({
+    required this.url,
+    this.etag = '',
+    this.contentLength = 0,
+    this.lastModified = '',
+  });
+
+  final String url;
+  final String etag;
+
+  /// 上游报的 `content-length`。**不是**本地文件大小：本地是重新编码过的
+  /// JSON（`Dataset.toJson`），字节数和上游原文件对不上，拿它比必然误报更新。
+  final int contentLength;
+
+  final String lastModified;
+
+  /// 侧车四行：线路 / ETag / 字节数 / Last-Modified。空值留空行。
+  String encode() =>
+      '$url\n$etag\n${contentLength > 0 ? contentLength : ''}\n$lastModified';
+
+  /// 兼容两种旧格式：两行（线路 + ETag）与一行（只有 ETag）。
+  ///
+  /// 一行那种不知道产自哪条线路，按「通常是第一条」上下注；猜错只会多下一次，
+  /// 代价可控。
+  factory UpstreamFingerprint.decode(String raw) {
+    final lines = raw.split('\n');
+    if (lines.length >= 2) {
+      return UpstreamFingerprint(
+        url: lines[0].trim(),
+        etag: lines[1].trim(),
+        contentLength:
+            lines.length > 2 ? (int.tryParse(lines[2].trim()) ?? 0) : 0,
+        lastModified: lines.length > 3 ? lines[3].trim() : '',
+      );
+    }
+    return UpstreamFingerprint(url: dataBases.first, etag: lines.first.trim());
+  }
+}
+
 class SongRepository {
   SongRepository({
     http.Client? client,
@@ -45,48 +105,70 @@ class SongRepository {
   Future<File> get _etagFile async =>
       File('${(await _dir).path}/songs.json.etag');
 
-  /// 存的是两行：`产出这个 ETag 的线路` + `ETag`。
+  Future<void> _writeFingerprint(UpstreamFingerprint fingerprint) async =>
+      (await _etagFile).writeAsString(fingerprint.encode(), flush: true);
+
+  /// 只读检查：仅 HEAD，同一来源的指纹才可比，不创建目录或下载正文。
   ///
-  /// **必须连线路一起存**。各家的 ETag 口径不一样，实测同一份文件
-  /// jsDelivr 给弱 ETag `W/"194620-47007985bd6c1c6f"`（大小+时间戳），
-  /// raw.githubusercontent 给强哈希 `"7359e9a1…"`。只存 ETag、固定拿第一条
-  /// 线路去比的话，一旦某次是回退线路装成功的，存下来的值永远对不上，
-  /// 之后每次冷启都白下一次 —— 正好把这个优化抵消掉。
-  Future<(String url, String etag)> _storedProbe() async {
+  /// 没有侧车（首次安装只有内置曲库、或升级前从未成功落过指纹）时返回
+  /// [DataUpdateCheck.unknown] —— 由界面如实告知「无法确认」并让用户决定，
+  /// 不能静默跳过。
+  Future<DataUpdateCheck> checkForUpdate() =>
+      _probeStored(timeout: const Duration(seconds: 5));
+
+  Future<DataUpdateCheck> _probeStored({required Duration timeout}) async {
+    final directory = await _documentsDir();
+    final marker = File('${directory.path}/dataset/songs.json.etag');
+    UpstreamFingerprint stored;
     try {
-      final raw = await (await _etagFile).readAsString();
-      final lines = raw.trim().split('\n');
-      if (lines.length >= 2) {
-        return (lines[0].trim(), lines.sublist(1).join().trim());
+      stored = UpstreamFingerprint.decode(await marker.readAsString());
+    } on FileSystemException {
+      return DataUpdateCheck.unknown;
+    }
+    // 存下来的线路不在已知清单里：不猜，交给用户决定。
+    if (!dataBases.contains(stored.url)) return DataUpdateCheck.unknown;
+    try {
+      final response = await _client.head(Uri.parse(stored.url),
+          headers: {'Cache-Control': 'no-cache'}).timeout(timeout);
+      if (response.statusCode != 200) return DataUpdateCheck.failed;
+      final remoteEtag = (response.headers['etag'] ?? '').trim();
+      final remoteLength =
+          int.tryParse((response.headers['content-length'] ?? '').trim()) ?? 0;
+      final remoteModified = (response.headers['last-modified'] ?? '').trim();
+      // 同源、同一种 ETag 口径才可比；跨线路的 ETag 一律不参与判断。
+      if (stored.etag.isNotEmpty && remoteEtag.isNotEmpty) {
+        return remoteEtag == stored.etag
+            ? DataUpdateCheck.latest
+            : DataUpdateCheck.available;
       }
-      // 旧格式（只有 ETag）：不知道产自哪条线路，按「通常是第一条」上下注。
-      // 猜错只会多下一次，代价可控。
-      return (dataBases.first, lines.first.trim());
+      // 上游不发 ETag（或当初就没存下来）：退一步看字节数。
+      // 只有「同为上游报的字节数」才可比 —— 本地那份是重新编码过的 JSON，
+      // 和上游原文件不同源，拿它比会每次误报「有更新」。
+      if (stored.contentLength > 0 && remoteLength > 0) {
+        if (remoteLength != stored.contentLength) {
+          return DataUpdateCheck.available;
+        }
+        // 字节数相同仍不足以证明内容相同，再看时间戳；
+        // 两个可比的都没有，就只能如实说「不知道」。
+        if (stored.lastModified.isNotEmpty && remoteModified.isNotEmpty) {
+          return remoteModified == stored.lastModified
+              ? DataUpdateCheck.latest
+              : DataUpdateCheck.available;
+        }
+      }
+      return DataUpdateCheck.unknown;
     } catch (_) {
-      return ('', '');
+      return DataUpdateCheck.failed;
     }
   }
 
   /// 清单协商的轻量替代。
   ///
-  /// 启动时每次都会走一次更新，原先等于每次冷启都重下 1.6MB（还要解码、重编码、
-  /// 落盘、再解码）。jsDelivr / raw.githubusercontent 都发 ETag，所以存下上次的
-  /// ETag，用一次 HEAD 比一下：没变就省掉整包下载。HEAD 失败或上游不发 ETag
-  /// 都当作「可能变了」，回落到正常下载 —— 宁可多下一次，不能漏更新。
-  Future<bool> _upstreamUnchanged() async {
-    final (url, stored) = await _storedProbe();
-    if (url.isEmpty || stored.isEmpty) return false;
-    try {
-      final res = await _client
-          .head(Uri.parse(url))
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) return false;
-      final remote = res.headers['etag'];
-      return remote != null && remote == stored;
-    } catch (_) {
-      return false;
-    }
-  }
+  /// 用户确认、真正下载之前再探一次：只有能确定「同源且没变」才跳过整包，
+  /// 其余情况（包括 unknown）照常下载 —— 宁可多下一次，不能漏更新。
+  Future<bool> _upstreamUnchanged() async =>
+      await _probeStored(timeout: const Duration(seconds: 15)) ==
+      DataUpdateCheck.latest;
 
   /// 读本地曲库。两道关：**格式版本**与**条目数**。
   ///
@@ -186,7 +268,7 @@ class SongRepository {
     // 上游没变就直接返回本地数据，一次 HEAD 换掉整包下载。
     if (await _upstreamUnchanged()) {
       final local = await loadLocal();
-      if (local != null) return local;
+      if (local != null) return CheckedDataset(local, updated: false);
     }
     Object? last;
     for (final url in dataBases) {
@@ -204,10 +286,27 @@ class SongRepository {
           bytes.addAll(chunk);
           onProgress?.call(bytes.length, total, url);
         }
+        // 落盘用**上游**的字节数（chunked 没有 content-length 时就是实际收到的
+        // 长度）。本地重新编码后的 JSON 大小和它对不上，不能混用。
+        final fingerprint = UpstreamFingerprint(
+          url: url,
+          etag: remoteEtag.trim(),
+          contentLength: response.contentLength ?? bytes.length,
+          lastModified: (response.headers['last-modified'] ?? '').trim(),
+        );
         final raw = _decodePayload(bytes);
         final ds = Dataset.fromUpstream(raw);
         if (ds.songs.length < 500) {
           throw const FormatException('数据条目不足，拒绝覆盖本地曲库');
+        }
+        final local = await loadLocal();
+        if (local != null &&
+            jsonEncode(local.songs.map((s) => s.toJson()).toList()) ==
+                jsonEncode(ds.songs.map((s) => s.toJson()).toList())) {
+          // 内容一样：不覆盖、不刷新更新时间，但要把指纹刷新——
+          // 上游可能只是换了 ETag 口径（换线路/换签名），下次据此直接判最新。
+          await _writeFingerprint(fingerprint);
+          return CheckedDataset(local, updated: false);
         }
         final dir = await _dir;
         final tmp = File('${dir.path}/songs.json.tmp');
@@ -232,10 +331,10 @@ class SongRepository {
           // Verify the promoted file once more before discarding the backup.
           _decodeStored(await target.readAsString());
           if (movedOldFile && await backup.exists()) await backup.delete();
-          // 第一行记线路：下次 HEAD 必须打同一条，否则两家的 ETag 口径对不上。
-          await (await _etagFile)
-              .writeAsString('$url\n$remoteEtag', flush: true);
-          return ds;
+          // 装成了才写指纹：线路 + ETag + 字节数 + 时间戳。写入失败会抛，
+          // 走下面的回滚 —— 宁可当这次没装成，也不能留下对不上的指纹。
+          await _writeFingerprint(fingerprint);
+          return CheckedDataset(ds, updated: true);
         } catch (_) {
           if (await target.exists()) await target.delete();
           if (movedOldFile && await backup.exists()) {
@@ -275,7 +374,7 @@ class SongRepository {
   static Future<Dataset?> loadBundled() async {
     try {
       return Dataset.fromJson(
-        jsonDecode(await rootBundle.loadString('assets/songs-2026.10.15.json')),
+        jsonDecode(await rootBundle.loadString('assets/songs-demo.json')),
       );
     } catch (_) {
       return null;

@@ -11,6 +11,12 @@ import '../internal/drag_deformation.dart';
 /// does not take the "highlight changed" path.
 Highlight? _standardRim() => Highlight.standard;
 
+/// PATCH(songquery): the drop shadow a button gets when the caller passes none.
+///
+/// Same reason as [_standardRim]: this is what [DrawBackdrop] defaults to, so a
+/// button that says nothing about its shadow keeps upstream's.
+GlassShadow? _standardShadow() => GlassShadow.standard;
+
 /// A capsule of liquid glass that squashes and slides under the finger.
 class LiquidButton extends StatefulWidget {
   const LiquidButton({
@@ -21,6 +27,7 @@ class LiquidButton extends StatefulWidget {
     this.tint,
     this.surfaceColor,
     this.highlight,
+    this.shadow,
     this.height = 48,
     this.padding = const EdgeInsets.symmetric(horizontal: 16),
     this.spacing = 8,
@@ -54,6 +61,14 @@ class LiquidButton extends StatefulWidget {
   ///
   /// PATCH(songquery): not in upstream 0.6.1, which always took the default.
   final HighlightGetter? highlight;
+
+  /// The drop shadow, or null for [GlassShadow.standard].
+  ///
+  /// PATCH(songquery): not in upstream 0.6.1, which always took the default.
+  /// A shadow radius is in logical pixels, so a small button carrying the
+  /// standard 24dp radius ends up inside a cloud that is bigger than the shape
+  /// itself; this lets a caller scale it to the button it belongs to.
+  final GlassShadowGetter? shadow;
 
   /// The button's minimum height. Content can grow for large text, within the
   /// parent's constraints. Its width comes from [child]/[children] and [padding].
@@ -225,6 +240,7 @@ class _LiquidButtonState extends State<LiquidButton>
       // tree above the content.
       layerBlock: widget.isInteractive ? _layerBlock : null,
       highlight: widget.highlight ?? _standardRim,
+      shadow: widget.shadow ?? _standardShadow,
       onDrawSurface: widget.tint != null || widget.surfaceColor != null
           ? _drawSurface
           : null,

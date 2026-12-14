@@ -1,0 +1,487 @@
+{
+  "meta": {
+    "source": "synthetic-public-beta3"
+  },
+  "songs": [
+    {
+      "id": "preview-01",
+      "title": "几何练习 01",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 109.0,
+      "version": 150,
+      "isNew": false,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 9,
+          "levelDecimal": 1,
+          "levelValue": 9.1,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 11,
+          "levelDecimal": 6,
+          "levelValue": 11.6,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-02",
+      "title": "几何练习 02",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 110.0,
+      "version": 150,
+      "isNew": false,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 9,
+          "levelDecimal": 2,
+          "levelValue": 9.2,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 11,
+          "levelDecimal": 7,
+          "levelValue": 11.7,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-03",
+      "title": "几何练习 03",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 111.0,
+      "version": 150,
+      "isNew": false,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 9,
+          "levelDecimal": 3,
+          "levelValue": 9.3,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 11,
+          "levelDecimal": 8,
+          "levelValue": 11.8,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-04",
+      "title": "几何练习 04",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 112.0,
+      "version": 150,
+      "isNew": false,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 9,
+          "levelDecimal": 4,
+          "levelValue": 9.4,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 11,
+          "levelDecimal": 9,
+          "levelValue": 11.9,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-05",
+      "title": "几何练习 05",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 113.0,
+      "version": 150,
+      "isNew": false,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 9,
+          "levelDecimal": 5,
+          "levelValue": 9.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 12,
+          "levelDecimal": 0,
+          "levelValue": 12.0,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-06",
+      "title": "几何练习 06",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 114.0,
+      "version": 150,
+      "isNew": false,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 9,
+          "levelDecimal": 6,
+          "levelValue": 9.6,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 12,
+          "levelDecimal": 1,
+          "levelValue": 12.1,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-07",
+      "title": "几何练习 07",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 115.0,
+      "version": 160,
+      "isNew": true,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 9,
+          "levelDecimal": 7,
+          "levelValue": 9.7,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 12,
+          "levelDecimal": 2,
+          "levelValue": 12.2,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-08",
+      "title": "几何练习 08",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 116.0,
+      "version": 160,
+      "isNew": true,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 9,
+          "levelDecimal": 8,
+          "levelValue": 9.8,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 12,
+          "levelDecimal": 3,
+          "levelValue": 12.3,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-09",
+      "title": "几何练习 09",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 117.0,
+      "version": 160,
+      "isNew": true,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 9,
+          "levelDecimal": 9,
+          "levelValue": 9.9,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 12,
+          "levelDecimal": 4,
+          "levelValue": 12.4,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-10",
+      "title": "几何练习 10",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 118.0,
+      "version": 160,
+      "isNew": true,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 10,
+          "levelDecimal": 0,
+          "levelValue": 10.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 12,
+          "levelDecimal": 5,
+          "levelValue": 12.5,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-11",
+      "title": "几何练习 11",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 119.0,
+      "version": 160,
+      "isNew": true,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 10,
+          "levelDecimal": 1,
+          "levelValue": 10.1,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 12,
+          "levelDecimal": 6,
+          "levelValue": 12.6,
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "preview-12",
+      "title": "几何练习 12",
+      "artist": "示例创作组",
+      "genre": "原创示例",
+      "genreId": "preview",
+      "bpm": 120.0,
+      "version": 160,
+      "isNew": true,
+      "charts": [
+        {
+          "difficulty": 0,
+          "level": 3,
+          "levelDecimal": 0,
+          "levelValue": 3.0,
+          "enabled": true
+        },
+        {
+          "difficulty": 1,
+          "level": 6,
+          "levelDecimal": 5,
+          "levelValue": 6.5,
+          "enabled": true
+        },
+        {
+          "difficulty": 2,
+          "level": 10,
+          "levelDecimal": 2,
+          "levelValue": 10.2,
+          "enabled": true
+        },
+        {
+          "difficulty": 3,
+          "level": 12,
+          "levelDecimal": 7,
+          "levelValue": 12.7,
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

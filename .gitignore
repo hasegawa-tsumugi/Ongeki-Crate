@@ -57,3 +57,14 @@ app.*.map.json
 *.apk
 *.aab
 /android/build/
+
+# 本机验证文件与敏感材料
+/.gradle-release-home/
+/.gradle-public-home/
+/public-verify/
+*.har
+*.jks
+*.keystore
+.env
+.env.*
+key.properties

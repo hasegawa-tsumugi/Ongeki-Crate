@@ -1,11 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- 使用自绘的绿色安卓机器人图标（mipmap-anydpi-v26 为自适应图标，
-         低版本回落到各密度 ic_launcher.png），不再使用 Flutter 蓝色 logo。 -->
+    <!-- 保存曲绘到相册（gal 包的要求）。30 起走 MediaStore 不需要权限，
+         API 29 及以下才要这条；maxSdkVersion 限死，避免新系统上多出无用权限。 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
     <application
-        android:label="Ongeki Crate"
-        android:icon="@mipmap/ic_launcher"
-        android:name="${applicationName}">
+        android:label="Ongeki Crate Preview"
+        android:icon="@drawable/ic_public_preview"
+        android:name="${applicationName}"
+        android:requestLegacyExternalStorage="true" android:allowBackup="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"

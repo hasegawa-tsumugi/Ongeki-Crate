@@ -117,6 +117,7 @@ class LiquidFusion extends StatelessWidget {
     this.lightAngle = -math.pi / 2,
     this.quality,
     this.repaint,
+    this.paintLimit,
     this.shadowColor,
     this.shadowOffset = const Offset(0, 2),
     this.shadowBlur = 8,
@@ -202,6 +203,10 @@ class LiquidFusion extends StatelessWidget {
   /// shapes, so the field follows without rebuilding the widget.
   final Listenable? repaint;
 
+  /// 调用方已知的局部可绘制范围。用于随键盘移动的输入栏，避免使用
+  /// 上一位置测得的屏幕范围；不提供时保留自动测量。
+  final Rect? paintLimit;
+
   /// Painted over the glass, in the same coordinate space as [blobs].
   final List<Widget> children;
 
@@ -249,6 +254,10 @@ class LiquidFusion extends StatelessWidget {
         blobs: blobs,
         surface: style.surface,
         blurRadius: blurRadius,
+        smoothing: smoothing,
+        shadowColor: shadowColor,
+        shadowOffset: shadowOffset,
+        shadowBlur: shadowBlur,
         repaint: repaint,
         children: children,
       );
@@ -569,6 +578,14 @@ class _MeasuredFusionState extends State<_MeasuredFusion> {
 
   @override
   Widget build(BuildContext context) {
+    final Rect? paintLimit = widget.owner.paintLimit;
+    if (paintLimit != null) {
+      return LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) => widget
+            .owner
+            ._build(context, widget.style, constraints.biggest, paintLimit),
+      );
+    }
     return _LimitWatcher(
       screen: MediaQuery.sizeOf(context),
       onLimit: _onLimit,
@@ -899,15 +916,27 @@ void _configureFusion(
   put(style.glow.b);
 }
 
-/// What a device with no runtime shaders draws: each shape on its own, over
-/// the same backdrop. They do not fuse — there is no field to fuse them with —
-/// but they are still glass, and still in the right places.
+/// What a device with no runtime shaders draws: the same fused silhouette, cut
+/// out of a blurred backdrop, without the lens.
+///
+/// PATCH(songquery): upstream drew **each shape on its own** (`LiquidPanel`
+/// per blob, blur bumped to 8) — a group of two shapes that is meant to read as
+/// one liquid came out as two unrelated panes, twice as foggy as the
+/// `LiquidButton` beside it, and the reach between them vanished exactly on the
+/// devices that cannot afford the program. The outline now comes from
+/// [liquidFusionOutline], the very field the fragment program evaluates, traced
+/// on the CPU, so the nose between shapes reaching for each other survives.
+/// What is still lost is the refraction and the program's own lighting.
 class _PlainFusion extends StatelessWidget {
   const _PlainFusion({
     required this.backdrop,
     required this.blobs,
     required this.surface,
     required this.blurRadius,
+    required this.smoothing,
+    required this.shadowColor,
+    required this.shadowOffset,
+    required this.shadowBlur,
     required this.repaint,
     required this.children,
   });
@@ -916,24 +945,58 @@ class _PlainFusion extends StatelessWidget {
   final List<LiquidBlob> blobs;
   final Color surface;
   final double blurRadius;
+  final double smoothing;
+  final Color? shadowColor;
+  final Offset shadowOffset;
+  final double shadowBlur;
   final Listenable? repaint;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
+    final double dpr = MediaQuery.devicePixelRatioOf(context);
+    final Rect bounds = _fusionBounds(blobs, smoothing, 0);
+    final Path outline = _mergedOutline(
+      liquidFusionOutline(
+        blobs,
+        smoothing: smoothing,
+        devicePixelRatio: dpr,
+      ).shift(-bounds.topLeft),
+    );
+    ui.ImageFilter? filter;
+    if (blurRadius > 0) {
+      final double sigma = blurRadiusToSigma(blurRadius, devicePixelRatio: dpr);
+      filter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
+    }
     return Stack(
       clipBehavior: Clip.none,
       children: <Widget>[
-        for (final LiquidBlob blob in blobs)
+        Positioned.fromRect(
+          rect: bounds,
+          child: IgnorePointer(
+            child: CustomPaint(
+              painter: _FusionShadow(
+                blobs: blobs,
+                origin: bounds.topLeft,
+                color: shadowColor ?? const Color(0x1A000000),
+                offset: shadowOffset,
+                blur: shadowBlur,
+                repaint: repaint,
+              ),
+            ),
+          ),
+        ),
+        if (filter != null)
           Positioned.fromRect(
-            rect: blob.rect,
-            child: LiquidPanel(
-              backdrop: backdrop,
-              shape: RoundedRectangle(blob._radius),
-              surfaceColor: surface,
-              blurRadius: math.max(blurRadius, 8),
-              repaint: repaint,
-              child: const SizedBox.expand(),
+            rect: bounds,
+            child: IgnorePointer(
+              child: ClipPath(
+                clipper: _OutlineClipper(outline),
+                child: BackdropFilter(
+                  filter: filter,
+                  child: ColoredBox(color: surface),
+                ),
+              ),
             ),
           ),
         ...children,
@@ -941,6 +1004,20 @@ class _PlainFusion extends StatelessWidget {
     );
   }
 }
+
+/// Collapses a field outline into a single silhouette.
+///
+/// [liquidFusionOutline] traces a shape whose blobs are close as **one band per
+/// device-pixel row** — 266 little overlapping rectangles for a capsule and a
+/// circle three pixels apart. That is right for filling and for clipping
+/// (nonzero winding gives the union either way); it is only wrong for code that
+/// draws an *outline*, where all 266 rectangles would be stroked and their
+/// shared edges would land inside the body. Anything that does needs this pass
+/// first: it leaves one contour (`contours=1` here, 567dp long) for about a
+/// millisecond on the frame a bar splits. Blobs far apart already come back as
+/// their own rounded rectangles, and the union of those is exactly themselves.
+Path _mergedOutline(Path outline) =>
+    Path.combine(PathOperation.union, outline, Path());
 
 /// Clips to a path given in the clipped box's own coordinates.
 class _OutlineClipper extends CustomClipper<Path> {

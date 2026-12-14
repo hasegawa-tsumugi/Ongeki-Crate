@@ -69,22 +69,61 @@ class InteractiveHighlight extends ChangeNotifier {
 
   void _down(Offset position) {
     _startPosition = position;
+    _position = position;
+    _isInside = true;
     _pressProgressAnimation.animateTo(1.0, _pressProgressSpec);
     _positionAnimation.snapTo(position);
   }
 
   void _move(Offset position) {
+    // 手指已经在控件外面：**不跟手**。
+    //
+    // `DragInspector` 先报 `onInsideChanged(false)`、紧接着就报 `onDrag`，
+    // 后者会把位置 snapTo 到手指处 —— 刚弹回去的倾斜又被拉直成被拉长的形状
+    // （实测：进度 0.016 但 blob 仍 66dp，比按住时的 59dp 还宽）。
+    if (!_isInside) return;
+    _position = position;
     _positionAnimation.snapTo(position);
   }
 
   void _up() {
+    _isInside = true;
     _pressProgressAnimation.animateTo(0.0, _pressProgressSpec);
     _positionAnimation.animateTo(_startPosition, _positionSpec);
   }
 
+  /// The finger crossed the control's edge, either way.
+  ///
+  /// Off: fade the glow and spring the lean back to zero, so the glass reads
+  /// as "not pressed" while the finger is elsewhere. On: bring both back.
+  ///
+  /// The lean has to go too — leaving `offset` at wherever the finger wandered
+  /// to kept the blob stretched (measured: 59dp lit, 66dp after the finger
+  /// left, because the press progress had dropped but the lean had not).
+  void _inside(bool inside) {
+    _isInside = inside;
+    _pressProgressAnimation.animateTo(
+      inside ? 1.0 : 0.0,
+      _pressProgressSpec,
+    );
+    _positionAnimation.animateTo(
+      inside ? _position : _startPosition,
+      _positionSpec,
+    );
+  }
+
+  /// 手指此刻是否在控件范围内。
+  bool _isInside = true;
+
+  Offset _position = Offset.zero;
+
   /// Draws the highlight behind [child].
-  Widget wrapOverlay({required Widget child}) {
-    return _InteractiveHighlightOverlay(highlight: this, child: child);
+  Widget wrapOverlay({required Widget child, double? flatAlphaScale}) {
+    return _InteractiveHighlightOverlay(
+      highlight: this,
+      flatAlphaScale: flatAlphaScale,
+      child: child,
+    );
   }
 
   /// Paints the highlight directly, over a [size]-sized area at the canvas
@@ -98,8 +137,16 @@ class InteractiveHighlight extends ChangeNotifier {
     Size size, {
     GlassQuality? quality,
     Color color = const Color(0xFFFFFFFF),
+    double? flatAlphaScale,
   }) {
-    _paintInteractiveHighlight(canvas, size, this, quality, color);
+    _paintInteractiveHighlight(
+      canvas,
+      size,
+      this,
+      quality,
+      color,
+      flatAlphaScale: flatAlphaScale,
+    );
   }
 
   /// Attaches the pointer handling that drives the highlight.
@@ -127,6 +174,15 @@ class InteractiveHighlight extends ChangeNotifier {
       onDragEnd: _up,
       onDragCancel: _up,
       onTap: enabled ? onTap : null,
+      // 手指滑出控件时**熄灭**，滑回来再亮。
+      //
+      // 2026-12-03 用户：「长按在按钮范围内切换 触摸位置切出按钮范围内显示
+      // 按键效果」。之前 `onTap` 已经会因手指离开而作废，但按压高光不管，
+      // 手指滑出去了玻璃还亮着，直到抬起来才灭。
+      //
+      // 用 `animateTo` 而不是 `_up()`：`_up` 会连手势一起结束，滑回来就
+      // 接不上了。这里只收放**亮度**，弹回参数与按下同一组。
+      onInsideChanged: enabled ? _inside : null,
       child: child,
     );
   }
@@ -146,10 +202,23 @@ class _InteractiveHighlightOverlay extends StatefulWidget {
   const _InteractiveHighlightOverlay({
     required this.highlight,
     required this.child,
+    this.flatAlphaScale,
   });
 
   final InteractiveHighlight highlight;
   final Widget child;
+
+  /// Scales the flat wash that covers the whole element.
+  ///
+  /// PATCH(songquery): upstream assumes a control roughly as wide as it is
+  /// tall — a 55dp button, where a full-width rectangle of `0.08 * progress`
+  /// reads as a soft haze. A 208dp search capsule is four times wider: the
+  /// same wash becomes a grey slab that swallows the pill and hides whatever
+  /// is behind it (2026-12-03 user: the pressed capsule looked like a plain
+  /// grey oval). Scaling by `shortestSide / longestSide` keeps the *area* of
+  /// light constant, so a wide control lights up as much as a round one
+  /// instead of proportionally more.
+  final double? flatAlphaScale;
 
   @override
   State<_InteractiveHighlightOverlay> createState() =>
@@ -215,6 +284,7 @@ class _InteractiveHighlightOverlayState
         widget.highlight,
         GlassQualityScope.maybeOf(context),
         _glow,
+        widget.flatAlphaScale,
       ),
       child: widget.child,
     );
@@ -259,8 +329,12 @@ class _HighlightLightSource implements GlassLightSource {
 }
 
 class _InteractiveHighlightPainter extends CustomPainter {
-  _InteractiveHighlightPainter(this.highlight, this.pinnedQuality, this.color)
-    : super(
+  _InteractiveHighlightPainter(
+    this.highlight,
+    this.pinnedQuality,
+    this.color, [
+    this.flatAlphaScale,
+  ]) : super(
         // The tier is read at paint time, so a change to it has to reach the
         // paint that reads it — the same subscription every glass element
         // makes.
@@ -279,9 +353,18 @@ class _InteractiveHighlightPainter extends CustomPainter {
   /// The colour of the light.
   final Color color;
 
+  /// See [_InteractiveHighlightOverlay.flatAlphaScale].
+  final double? flatAlphaScale;
+
   @override
-  void paint(Canvas canvas, Size size) =>
-      _paintInteractiveHighlight(canvas, size, highlight, pinnedQuality, color);
+  void paint(Canvas canvas, Size size) => _paintInteractiveHighlight(
+        canvas,
+        size,
+        highlight,
+        pinnedQuality,
+        color,
+        flatAlphaScale: flatAlphaScale,
+      );
 
   @override
   bool shouldRepaint(covariant _InteractiveHighlightPainter oldDelegate) =>
@@ -304,8 +387,9 @@ void _paintInteractiveHighlight(
   Size size,
   InteractiveHighlight highlight,
   GlassQuality? pinnedQuality,
-  Color color,
-) {
+  Color color, {
+  double? flatAlphaScale,
+}) {
   final double progress = highlight.pressProgress;
   if (progress <= 0.0) return;
 
@@ -321,19 +405,36 @@ void _paintInteractiveHighlight(
     // for the cheap tier, which is defined as running no fragment programs at
     // all. A glow under the finger is not worth a shader pass on a device
     // that gave up the refraction to keep its frame budget.
+    if (flatAlphaScale == 0) {
+      // 局部光在低档也要跟手；禁用平铺并不等于禁用整个高光。
+      final Offset point = highlight.glowPosition(size);
+      final Color hot = color.withValues(alpha: color.a * .15 * progress);
+      canvas.drawRect(
+        Offset.zero & size,
+        Paint()
+          ..shader = ui.Gradient.radial(point, size.shortestSide, [
+            hot,
+            color.withValues(alpha: 0),
+          ])
+          ..blendMode = BlendMode.plus,
+      );
+      return;
+    }
+    final double flat = (flatAlphaScale ?? 1).clamp(0.0, 1.0);
     canvas.drawRect(
       Offset.zero & size,
       Paint()
-        ..color = color.withValues(alpha: color.a * 0.25 * progress)
+        ..color = color.withValues(alpha: color.a * 0.25 * progress * flat)
         ..blendMode = BlendMode.plus,
     );
     return;
   }
 
+  final double flat = (flatAlphaScale ?? 1).clamp(0.0, 1.0);
   canvas.drawRect(
     Offset.zero & size,
     Paint()
-      ..color = color.withValues(alpha: color.a * 0.08 * progress)
+      ..color = color.withValues(alpha: color.a * 0.08 * progress * flat)
       ..blendMode = BlendMode.plus,
   );
 

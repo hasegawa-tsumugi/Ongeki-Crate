@@ -4,6 +4,12 @@ import 'package:flutter/services.dart';
 
 import 'bottom_bar.dart';
 import 'domain.dart';
+import 'ongeki/bp_rank.dart';
+import 'ongeki/player_binding.dart';
+import 'ongeki/player_card.dart';
+import 'ongeki/player_appearance.dart';
+import 'ongeki/player_appearance_editor.dart';
+import 'ongeki/rating.dart';
 import 'theme.dart';
 import 'version.dart';
 
@@ -59,6 +65,8 @@ class _FilterSheetState extends State<FilterSheet> {
             children: [
               for (final value in values)
                 FilterChip(
+                  // 选中只变底色，不加对勾（2026-11-29 用户要求）。
+                  showCheckmark: false,
                   // 显式给标签定色：只靠 chipTheme 时浅色主题会拿到白色文字，
                   // 白底白字等于整组筛选项「消失」（见 chamfer/light 回归用例）。
                   label: Text(
@@ -156,6 +164,7 @@ class SettingsScreen extends StatefulWidget {
     required this.onChange,
     this.themeMode = ThemeMode.system,
     this.onThemeMode,
+    this.dataSection,
     this.menuAction,
   });
   final VoidCallback? menuAction;
@@ -163,6 +172,7 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function(String) onChange;
   final ThemeMode themeMode;
   final Future<void> Function(ThemeMode)? onThemeMode;
+  final Widget? dataSection;
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -184,16 +194,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // 预览跟随 Radio 的当前选择，而不是主题里已生效的方案 —— 点下选项到
-    // 应用层保存并重建主题之间有一帧延迟，用主题会让预览闪一下旧字体。
-    final fonts = FontRoles.forScheme(scheme);
     const choices = <String, String>{
       'official': '官方混排',
       'classic': '旧版游戏圆体 · 系统界面字',
       'system': '全部系统字体',
     };
     const descriptions = <String, String>{
-      'official': '遵循官网：拉丁与数字用 Josefin Sans，日文用 M PLUS 1p，中文缺字用 MiSans 补全。',
+      'official': '拉丁与数字用 Josefin Sans，日文用 M PLUS 1p，其余使用系统字体。',
       'classic': '曲目内容与数字保留原字体，界面文案使用系统字体。',
       'system': '不使用随包字体，统一交给系统渲染。',
     };
@@ -301,111 +308,248 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 16),
-          Chamfer(
-            fill: AppPalette.card,
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const AppSectionTitle('预览'),
-                Text(
-                  'We Are Us!',
-                  style: TextStyle(
-                    fontFamily: fonts.content,
-                    fontSize: 20,
-                    color: context.cardInk,
-                  ),
-                ),
-                Text(
-                  'うぃーあーあす',
-                  style: TextStyle(
-                    fontFamily: fonts.content,
-                    color: context.cardMuted,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Row(
-                  children: [
-                    Text(
-                      '定数',
-                      style: TextStyle(
-                        fontFamily: fonts.label,
-                        color: context.cardMuted,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      '13.7',
-                      style: TextStyle(
-                        fontFamily: fonts.numeric,
-                        color: context.cardInk,
-                        fontSize: 17,
-                      ),
-                    ),
-                    const SizedBox(width: 18),
-                    Text(
-                      '物量',
-                      style: TextStyle(
-                        fontFamily: fonts.label,
-                        color: context.cardMuted,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      '1024',
-                      style: TextStyle(
-                        fontFamily: fonts.numeric,
-                        color: context.cardInk,
-                        fontSize: 17,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
+          if (widget.dataSection != null) ...[
+            const SizedBox(height: 16),
+            widget.dataSection!,
+          ],
+          // 2026-12-13 用户要求删掉设置页的「预览」卡：设置页不再自带示例排版，
+          // 字体方案只留选项本身与上面那句说明。
         ],
       ),
     );
   }
 }
 
-/// 「工具」页签的占位页。
-///
-/// 底栏三格已经接好，但工具类功能（随机选曲、练习用谱面表这些）还没做。
-/// **只留标题、不放说明文字**（2026-11-24 用户要求删除页内文字解释）。
 class ToolsPlaceholderScreen extends StatelessWidget {
-  const ToolsPlaceholderScreen({super.key});
+  const ToolsPlaceholderScreen({super.key, required this.onB50});
+
+  final VoidCallback onB50;
 
   @override
-  Widget build(BuildContext context) => const _PlaceholderPage(
+  Widget build(BuildContext context) => _PlaceholderPage(
         tab: AppTab.tools,
+        entries: [
+          (label: 'B50', icon: Icons.leaderboard_outlined, onTap: onB50),
+        ],
       );
 }
 
-/// 「我的」页签的占位页。
-///
-/// 个人资料一块还没做，但**设置与关于必须挂在这里**：它们原来的入口是左下角
-/// 那个菜单圆钮，圆钮撤掉之后如果不接过来，主题、字体方案、曲库更新与删除
-/// 就全都点不到了。
-class ProfilePlaceholderScreen extends StatelessWidget {
+class ProfilePlaceholderScreen extends StatefulWidget {
   const ProfilePlaceholderScreen({
     super.key,
+    required this.onBinding,
     required this.onSettings,
     required this.onAbout,
   });
 
-  final VoidCallback onSettings;
-  final VoidCallback onAbout;
+  final VoidCallback onBinding, onSettings, onAbout;
 
   @override
-  Widget build(BuildContext context) => _PlaceholderPage(
-        tab: AppTab.profile,
-        entries: [
-          (label: '设置', icon: Icons.tune_rounded, onTap: onSettings),
-          (label: '关于', icon: Icons.info_outline_rounded, onTap: onAbout),
+  State<ProfilePlaceholderScreen> createState() =>
+      _ProfilePlaceholderScreenState();
+}
+
+class _ProfilePlaceholderScreenState extends State<ProfilePlaceholderScreen> {
+  String? _error;
+  bool _clearing = false;
+  bool _switching = false;
+
+  Future<void> _chooseSource() async {
+    final store = PlayerBindingStore.instance;
+    final server = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('选择数据源'),
+        children: [
+          for (final name in (store.value == null ? const <String>[] : [store.value!.server]))
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, name),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text('$name${store.value?.server == name ? ' · 当前' : ''}${store.snapshotFor(name) != null ? ' · 已缓存' : ''}'),
+              ),
+            ),
         ],
+      ),
+    );
+    if (server == null || !mounted) return;
+    setState(() { _switching = true; _error = null; });
+    try {
+      await store.selectCached(server);
+    } catch (error) {
+      if (mounted) setState(() => _error = '切换数据源失败：$error');
+    } finally {
+      if (mounted) setState(() => _switching = false);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      await PlayerBindingStore.instance.load();
+      await PlayerAppearanceStore.instance.load();
+    } catch (error) {
+      if (mounted) setState(() => _error = '读取玩家资料失败：$error');
+    }
+  }
+
+  Future<void> _editAppearance({bool avatar = false}) async {
+    try {
+      await PlayerAppearanceStore.instance.load();
+      if (!mounted) return;
+      await showDialog<void>(context: context, barrierDismissible: false,
+        builder: (_) => PlayerAppearanceEditor(store: PlayerAppearanceStore.instance, avatar: avatar));
+    } catch (error) {
+      if (mounted) setState(() => _error = '读取自定义资料失败：$error');
+    }
+  }
+
+  Future<void> _unbind() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('登出？'),
+        content: const Text('仅清除本机的示例资料与成绩快照。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('登出')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _clearing = true;
+      _error = null;
+    });
+    try {
+      await PlayerBindingStore.instance.clear();
+    } catch (error) {
+      if (mounted) setState(() => _error = '登出失败：$error');
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
+  }
+
+  String _rating(Object? value) =>
+      value is num ? formatRating(value.toInt()) : '未提供';
+
+  @override
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<PlayerBindingSnapshot?>(
+        valueListenable: PlayerBindingStore.instance,
+        builder: (context, player, _) {
+          final profile = player?.rawProfile;
+          final freshMax = profile?['newHighestRating'];
+          final maxRating = freshMax is num && freshMax > 0
+              ? freshMax
+              : profile?['highestRating'] ?? profile?['highestPlayerRating'];
+          final rawBattlePoint = profile?['battlePoint'];
+          final rankIndex =
+              bpRankIndex(rawBattlePoint is num ? rawBattlePoint : null);
+          final rank = bpRank(rawBattlePoint is num ? rawBattlePoint : null);
+          final battlePoint = rank == null ? null : rawBattlePoint as num;
+          final reincarnation = player?.reincarnationCount;
+          return ListView(
+            padding: EdgeInsets.fromLTRB(
+                20, 28, 20, LiquidGlassBar.clearance(context)),
+            children: [
+              const Text('我的',
+                  style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 18),
+              // 官网页版玩家卡：段位旗 + 头像 + 段位名条 / Lv.名字 / RATING。
+              ValueListenableBuilder<PlayerAppearance>(
+                valueListenable: PlayerAppearanceStore.instance,
+                builder: (context, appearance, _) => PlayerCard(
+                appearance: appearance,
+                onEditAvatar: () => _editAppearance(avatar: true),
+                onEditTitle: () => _editAppearance(),
+                rankIndex: rankIndex,
+                rankName: rank,
+                battlePoint: battlePoint?.toInt(),
+                playerName: player?.playerName,
+                level: player?.profileLevel,
+                rating:
+                    _rating(player?.serverRating ?? player?.calculatedRating),
+                maxRating: _rating(maxRating),
+                sourceAction: TextButton.icon(
+                  key: const ValueKey('profile-switch-source'),
+                  onPressed: _switching || _clearing ? null : _chooseSource,
+                  icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                  label: Text(_switching ? '正在切换…' : '切换数据源'),
+                ),
+                details: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (reincarnation != null) ...[
+                      const SizedBox(height: 6),
+                      Text('转生 $reincarnation 次',
+                          style: TextStyle(color: context.cardMuted)),
+                    ],
+                    if (player != null) ...[
+                      const SizedBox(height: 6),
+                      Text(player.otogame == null
+                          ? '${player.server} · 游玩乐曲数 ${player.playCount} 首'
+                          : '${player.server} · 本机缓存',
+                          style: TextStyle(color: context.cardMuted)),
+                      if (player.otogame?.totalPlayCount case final int count)
+                        Text('总游玩次数 $count 次',
+                            style: TextStyle(color: context.cardMuted)),
+                      const SizedBox(height: 6),
+                      Text('更新于 ${player.updatedAt.toLocal().toString().split('.').first}',
+                          style: TextStyle(
+                              color: context.cardFaint, fontSize: 12)),
+                      if (player.serverRating == null &&
+                          player.calculatedRating != null)
+                        Text('Rating 为本地计算值',
+                            style: TextStyle(
+                                color: context.cardFaint, fontSize: 12)),
+                    ],
+                  ],
+                ),
+              )),
+
+              if (_error != null)
+                Text(_error!, style: const TextStyle(color: AppPalette.danger)),
+              const SizedBox(height: 18),
+              Chamfer(
+                padding: EdgeInsets.zero,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(children: [
+                    _PlaceholderEntry(
+                        label: '加载合成示例',
+                        icon: Icons.badge_outlined,
+                        compact: true,
+                        onTap: widget.onBinding),
+                    _PlaceholderEntry(
+                        label: '设置',
+                        icon: Icons.tune_rounded,
+                        compact: true,
+                        onTap: widget.onSettings),
+                    _PlaceholderEntry(
+                        label: '关于',
+                        icon: Icons.info_outline_rounded,
+                        compact: true,
+                        onTap: widget.onAbout),
+                  ]),
+                ),
+              ),
+              if (player != null)
+                TextButton(
+                    onPressed: _clearing ? null : _unbind,
+                    child: Text(_clearing ? '正在登出…' : '登出')),
+            ],
+          );
+        },
       );
 }
 
@@ -426,15 +570,15 @@ class _PlaceholderPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListView(
-        padding: EdgeInsets.fromLTRB(
-            20, 28, 20, LiquidGlassBar.clearance(context)),
+        padding:
+            EdgeInsets.fromLTRB(20, 28, 20, LiquidGlassBar.clearance(context)),
         children: [
           Row(children: [
-            Icon(tab.activeIcon, size: 26, color: AppPalette.magenta),
+            Icon(tab.icon, size: 26, color: AppPalette.magenta),
             const SizedBox(width: 10),
             Text(tab.label,
-                style: const TextStyle(
-                    fontSize: 26, fontWeight: FontWeight.bold)),
+                style:
+                    const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
           ]),
           if (entries.isNotEmpty) ...[
             const SizedBox(height: 18),
@@ -461,6 +605,7 @@ class _PlaceholderPage extends StatelessWidget {
 
 class _PlaceholderEntry extends StatelessWidget {
   const _PlaceholderEntry({
+    this.compact = false,
     required this.label,
     required this.icon,
     required this.onTap,
@@ -469,12 +614,13 @@ class _PlaceholderEntry extends StatelessWidget {
   final String label;
   final IconData icon;
   final VoidCallback onTap;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) => InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+          padding: EdgeInsets.symmetric(horizontal: 14, vertical: compact ? 12 : 16),
           child: Row(children: [
             Icon(icon, size: 20, color: context.cardInk),
             const SizedBox(width: 12),
@@ -498,6 +644,145 @@ String _formatBytes(int bytes) {
   if (bytes >= 1 << 20) return '${(bytes / (1 << 20)).toStringAsFixed(1)} MB';
   if (bytes >= 1 << 10) return '${(bytes / (1 << 10)).round()} KB';
   return '$bytes B';
+}
+
+String localDatasetUpdatedAt(Object? raw) {
+  if (raw is! String) return '未知';
+  final date = DateTime.tryParse(raw);
+  // DateTime.parse 会把 2 月 30 日等输入归一化，因此额外核对日期部分。
+  final parts = RegExp(r'^(\d{4})-(\d{2})-(\d{2})T').firstMatch(raw);
+  if (date == null || parts == null) return '未知';
+  final y = int.parse(parts[1]!);
+  final m = int.parse(parts[2]!);
+  final d = int.parse(parts[3]!);
+  final day = DateTime.utc(y, m, d);
+  if (day.year != y || day.month != m || day.day != d) return '未知';
+  if (!RegExp(r'T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d').hasMatch(raw)) return '未知';
+  return date.toLocal().toString().split('.').first;
+}
+
+class DataUpdateSection extends StatefulWidget {
+  const DataUpdateSection({
+    super.key,
+    required this.dataset,
+    required this.status,
+    required this.error,
+    required this.busy,
+    required this.revision,
+    required this.onUpdate,
+    required this.onClear,
+    required this.loadBytes,
+    this.progress,
+  });
+
+  final Dataset? dataset;
+  final String status;
+  final String? error;
+  final bool busy;
+  final int revision;
+  final double? progress;
+  final Future<void> Function() onUpdate, onClear;
+  final Future<int> Function() loadBytes;
+
+  @override
+  State<DataUpdateSection> createState() => _DataUpdateSectionState();
+}
+
+class _DataUpdateSectionState extends State<DataUpdateSection> {
+  int? _bytes;
+  String? _bytesError;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  @override
+  void didUpdateWidget(covariant DataUpdateSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.revision != widget.revision) _reload();
+  }
+
+  Future<void> _reload() async {
+    try {
+      final bytes = await widget.loadBytes();
+      if (mounted) {
+        setState(() {
+          _bytes = bytes;
+          _bytesError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _bytesError = '体积读取失败：$error');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final songs = widget.dataset?.songs ?? const <Song>[];
+    final charts =
+        songs.fold<int>(0, (count, song) => count + song.playableCharts.length);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const AppSectionTitle('数据更新'),
+        _InfoBox(rows: [
+          ('状态', widget.status),
+          ('本机数据更新时间', localDatasetUpdatedAt(widget.dataset?.meta['builtAt'])),
+          ('曲目 / 谱面', '${songs.length} / $charts'),
+          (
+            '分类',
+            '${songs.map((song) => song.genre).whereType<String>().toSet().length}'
+          ),
+          ('数据快照', '${widget.dataset?.meta['version'] ?? '—'}'),
+          ('曲库来源', 'otoge-db オンゲキ'),
+          (
+            '本地体积',
+            _bytesError ?? (_bytes == null ? '读取中…' : _formatBytes(_bytes!))
+          ),
+        ]),
+        if (widget.busy) LinearProgressIndicator(value: widget.progress),
+        if (widget.error != null)
+          Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(widget.error!,
+                  style: const TextStyle(color: AppPalette.danger))),
+        const SizedBox(height: 12),
+        FilledButton.icon(
+          onPressed: widget.busy ? null : widget.onUpdate,
+          icon: const Icon(Icons.sync),
+          label: Text(widget.busy ? '正在检查…' : '检查更新'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: widget.busy || widget.dataset == null
+              ? null
+              : () async {
+                  final confirmed = await showDialog<bool>(
+                    context: context,
+                    builder: (context) => AlertDialog(
+                      title: const Text('删除本地曲库？'),
+                      content: const Text('删除后需要联网重新下载。'),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(context, false),
+                            child: const Text('取消')),
+                        FilledButton(
+                            onPressed: () => Navigator.pop(context, true),
+                            child: const Text('删除')),
+                      ],
+                    ),
+                  );
+                  if (confirmed == true) await widget.onClear();
+                },
+          icon: const Icon(Icons.delete_outline),
+          label: const Text('删除本地曲库'),
+        ),
+        const SizedBox(height: 16),
+      ],
+    );
+  }
 }
 
 class AboutScreen extends StatefulWidget {
@@ -571,72 +856,6 @@ class _AboutScreenState extends State<AboutScreen> {
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const AppSectionTitle('数据更新'),
-          _InfoBox(
-            rows: [
-              ('状态', widget.busy ? '下载中' : widget.status),
-              ('曲目 / 谱面', '${songs.length} / $charts'),
-              ('分类', '$genres'),
-              ('数据快照', '${dataset?.meta['version'] ?? '—'}'),
-              ('曲库来源', 'otoge-db オンゲキ'),
-            ],
-          ),
-          if (widget.error != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                widget.error!,
-                style: const TextStyle(color: AppPalette.danger),
-              ),
-            ),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: widget.busy ? null : widget.onUpdate,
-            icon: const Icon(Icons.sync),
-            label: Text(widget.busy ? '正在下载…' : '检查更新'),
-          ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: widget.dataset == null
-                ? null
-                : () async {
-                    final confirmed =
-                        await Navigator.of(context).push<bool>(AppRoute(
-                      builder: (dialogContext) => AppPage(
-                          title: '删除确认',
-                          menuAction: widget.menuAction,
-                          child: Column(children: [
-                            const SizedBox(height: 20),
-                            const Text('删除本地曲库？'),
-                            const Text('删除后需要联网重新下载。'),
-                            TextButton(
-                                onPressed: () =>
-                                    Navigator.pop(dialogContext, false),
-                                child: const Text('取消')),
-                            FilledButton(
-                                onPressed: () =>
-                                    Navigator.pop(dialogContext, true),
-                                child: const Text('删除')),
-                          ])),
-                    ));
-                    if (confirmed == true) await widget.onClear();
-                  },
-            icon: const Icon(Icons.delete_outline),
-            label: const Text('删除本地曲库'),
-          ),
-          const AppSectionTitle('下载线路'),
-          const _InfoBox(
-            rows: [
-              ('1', 'jsDelivr · Fastly'),
-              ('2', 'jsDelivr · Cloudflare'),
-              ('3', 'jsDelivr · Gcore'),
-              ('4', 'GitHub Raw'),
-            ],
-          ),
-          Text(
-            '更新器按线路顺序尝试；下载成功后先写入暂存文件并重新解析，再替换本地曲库。网络中断时保留已有版本。',
-            style: TextStyle(color: context.inkFaint, fontSize: 12),
-          ),
           const AppSectionTitle('数据集'),
           _InfoBox(
             rows: [
@@ -657,7 +876,6 @@ class _AboutScreenState extends State<AboutScreen> {
                       child: SingleChildScrollView(
                           padding: const EdgeInsets.all(16),
                           child: Column(children: [
-                            const Text('本软件使用了 MiSans 字体。'),
                             Text(text),
                             TextButton(
                                 onPressed: () => Navigator.pop(context),
@@ -671,7 +889,7 @@ class _AboutScreenState extends State<AboutScreen> {
           const _InfoBox(
             rows: [
               ('版本', appVersionLabel),
-              ('包名', 'dev.tsumugi.songquery'),
+              ('包名', 'com.tsumugi.ogkcrate'),
             ],
           ),
           const AppSectionTitle('渲染诊断'),

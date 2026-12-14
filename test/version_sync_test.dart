@@ -53,4 +53,29 @@ void main() {
   test('beta 序号非负', () {
     expect(appBeta, greaterThanOrEqualTo(0));
   });
+
+  test('应用名是 Ongeki Crate Preview（桌面图标下显示的那个）', () {
+    // 2026-11-29 用户指定：「应用名称也应该为 Ongeki Crate」。
+    // 这一条和 `tool/check_apk.py` 的「应用名」检查是两道关：
+    // 这里守源码（改错立刻在 flutter test 红），那边守**装出来的包**
+    // （构建缓存、文件被换掉之类源码看不出的情况）。
+    final manifest =
+        File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+    final labels =
+        RegExp(r'android:label="([^"]*)"').allMatches(manifest).toList();
+    expect(labels, hasLength(1),
+        reason: 'manifest 里应当只有 application 上一条 label；'
+            '多处 label（比如给 activity 也写一个）会盖掉它');
+    expect(labels.single.group(1), 'Ongeki Crate Preview');
+
+    // 近期任务卡（后台卡片、任务切换器）上的名字**不是** manifest 的 label，
+    // 而是 `MaterialApp.title` —— Flutter 用它设 Android 的 task description。
+    // 2026-12-03 用户：「我把应用到后台 上面显示的是音击曲库 帮我改成应用名」。
+    // 两处必须同一个字符串，改一处忘了另一处就是这次的故障。
+    final String app = File('lib/src/app.dart').readAsStringSync();
+    final title = RegExp(r"title:\s*'([^']*)'").firstMatch(app);
+    expect(title, isNotNull, reason: '`MaterialApp` 没有 title 了？');
+    expect(title!.group(1), 'Ongeki Crate Preview',
+        reason: '近期任务卡上的应用名（`MaterialApp.title`）和桌面名字不一致');
+  });
 }

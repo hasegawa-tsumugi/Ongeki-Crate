@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
 import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
@@ -140,6 +141,13 @@ class LiquidBottomTabs extends StatefulWidget {
     this.height = defaultHeight,
     this.onTabReselected,
     this.highlight,
+    this.drawGlass = true,
+    this.pillOpacity,
+    this.pressProgressOut,
+    this.panelWidth,
+    this.panelOffsetOut,
+    this.pressPositionOut,
+    this.contentMatrix,
   }) : assert(tabsCount > 0, 'A tab bar needs at least one tab.'),
        assert(
          children.length == tabsCount,
@@ -162,6 +170,107 @@ class LiquidBottomTabs extends StatefulWidget {
   ///
   /// PATCH(songquery): not in upstream 0.6.1, which always took the default.
   final HighlightGetter? highlight;
+
+  /// Whether this widget paints its own glass.
+  ///
+  /// PATCH(songquery): not in upstream 0.6.1.
+  ///
+  /// `false` skips the **panel** glass only and keeps the selection pill. It
+  /// exists because the app needs the bottom bar to be **one glass shape that
+  /// changes width** — a 52dp circle that grows into the full tab capsule,
+  /// exactly as the iOS 26 Photos recording does. That glass is drawn by the
+  /// caller (`search_bar.dart`'s `FusionBody`) so its rim and its rounded ends
+  /// follow the animated width; this widget then contributes the content on
+  /// top of it.
+  ///
+  /// The pill stays: it is the selected-tab fill, the press glow and the drag
+  /// feedback. Dropping it (an earlier cut) made the bar read as "the tab UI
+  /// disappeared" — taps still selected, but nothing lit up or moved.
+  final bool drawGlass;
+
+  /// Opacity of the selection pill, driven by a listenable (null = always 1).
+  ///
+  /// PATCH(songquery): not in upstream 0.6.1.
+  ///
+  /// The app fades this to 0 while the bar morphs into the search layout: the
+  /// recording's collapsed 52dp left button shows **only the icon**, with no
+  /// tinted selection behind it. A pill is also wider than that circle (one
+  /// full tab ≈ 59dp), so leaving it visible leaves a sheared edge where the
+  /// caller's circular clip cuts it.
+  ///
+  /// A listenable rather than a `double` so the fade rebuilds only the pill
+  /// layer — a changed `double` would rebuild the whole tab tree (children,
+  /// semantics, layout) on every frame of the morph.
+  final ValueListenable<double>? pillOpacity;
+
+  /// Where the current press's progress is published, or null to not publish.
+  ///
+  /// PATCH(songquery): not in upstream 0.6.1.
+  ///
+  /// With [drawGlass] false the panel's glass is drawn by the caller, so the
+  /// `1 + 16dp / width` swell this widget applies in `_panelLayerBlock` has
+  /// nowhere to land — the caller's glass would sit still while the content
+  /// on it grew. The caller therefore needs the same number, and this is how
+  /// it gets it: the press progress is written here on every tick, and the
+  /// caller drives its own glass with the identical law. Read it, never write
+  /// it — the value comes from the drag animation.
+  final ValueNotifier<double>? pressProgressOut;
+
+  /// How wide the caller's panel glass currently is, or null for the full
+  /// width.
+  ///
+  /// PATCH(songquery): not in upstream 0.6.1.
+  ///
+  /// With [drawGlass] false the panel's glass — its rim, its refraction, and
+  /// the glow a press paints on it — is the caller's business, and the caller
+  /// narrows it as the bar morphs into the search layout (182dp down to a
+  /// single 55dp circle). The glow this widget paints is a rectangle over the
+  /// panel's layout box, so without this it keeps brightening the full 182dp
+  /// for the whole morph: once the glass is a 55dp circle the rest of that
+  /// rectangle sits outside it as a bright square, and the circle itself shows
+  /// the rectangle's square corners.
+  ///
+  /// A listenable rather than a `double`, for the same reason as
+  /// [pillOpacity]: the value changes every frame of the morph, and a changed
+  /// constructor argument would rebuild the whole tab tree (children,
+  /// semantics, layout) with it. Here it rebuilds a clip and nothing else.
+  final ValueListenable<double>? panelWidth;
+
+  /// Where the panel's over-drag give is published, or null to not publish.
+  ///
+  /// PATCH(songquery): not in upstream 0.6.1.
+  ///
+  /// With [drawGlass] false the panel's glass is the caller's, so the 4dp
+  /// sideways give `_panelLayerBlock` applies to it lands on nothing. beta9
+  /// had it, and it is most of what makes a drag in progress feel attached to
+  /// the bar rather than to the finger alone.
+  final ValueNotifier<double>? panelOffsetOut;
+
+  /// Where the panel's press sits, in panel coordinates, or null to not publish.
+  ///
+  /// PATCH(songquery): not in upstream 0.6.1.
+  ///
+  /// With [drawGlass] false the caller's glass draws the glow (it is the one
+  /// with a shader to draw it in), and a glow needs a position as well as a
+  /// progress. This is `_highlightPosition` — the same point this widget would
+  /// have lit its own panel from — published on the same tick.
+  final ValueNotifier<Offset>? pressPositionOut;
+
+  /// A transform for the panel's **content**, applied inside this widget.
+  ///
+  /// PATCH(songquery): not in upstream 0.6.1.
+  ///
+  /// beta9's panel transform wrapped the content and nothing else: the
+  /// selection pill is a sibling of the panel in its `Stack`, so pressing a
+  /// tab scaled the icons by the panel's `1 + 16dp / width` while the pill kept
+  /// its own `78 / 56`. Wrapping the whole bar from outside scales both, and
+  /// the pill comes out at `1.088 × 1.39` — a bigger, softer blob than beta9's.
+  ///
+  /// So the caller hands the matrix in and this widget applies it to the row,
+  /// leaving the pill to its own law. `Transform` is always in the tree
+  /// (identity at rest): adding and removing it would reparent the row and
+  /// rebuild every tab's state mid-press.
+  final ValueListenable<Matrix4>? contentMatrix;
 
   final int selectedTabIndex;
   final ValueChanged<int> onTabSelected;
@@ -275,6 +384,38 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
       _interactiveHighlight,
       _offsetAnimation,
     ]);
+    // PATCH(songquery): publish the press progress so the caller's glass can
+    // follow the same `1 + 16dp / width` swell this widget would have applied
+    // to its own panel (see `pressProgressOut`).
+    _animation.addListener(_publishPress);
+    // 到边给的 4dp 来自 `_offsetAnimation`，不一起听就发不出去。
+    _offsetAnimation.addListener(_publishPress);
+  }
+
+  void _publishPress() {
+    final ValueNotifier<double>? press = widget.pressProgressOut;
+    if (press != null) {
+      final double p = _animation.pressProgress;
+      if (press.value != p) press.value = p;
+    }
+    final ValueNotifier<double>? give = widget.panelOffsetOut;
+    if (give != null) {
+      final double o = _panelOffset;
+      if (give.value != o) give.value = o;
+    }
+    final ValueNotifier<Offset>? where = widget.pressPositionOut;
+    if (where != null && _maxWidth > 0) {
+      // `glowPosition` = `_highlightPosition(size, 动画位置)`，就是这块面板
+      // 本来会从哪儿亮起来的那一点。
+      //
+      // 加 `_inset`：`_highlightPosition` 用的是「格 × 格宽」而没算行内那
+      // 4dp 内边距，所以比实际格心偏左 4dp（2026-12-03 实测：格心 33、
+      // 它给 29）。它自己那层光沿用上游口径不动，只在这里补上。
+      final Offset at = _interactiveHighlight
+              .glowPosition(Size(_maxWidth, _panelHeight)) +
+          const Offset(_inset, 0);
+      if (where.value != at) where.value = at;
+    }
   }
 
   @override
@@ -303,6 +444,7 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
 
   @override
   void dispose() {
+    _animation.removeListener(_publishPress);
     _offsetAnimation.dispose();
     _animation.dispose();
     _interactiveHighlight.dispose();
@@ -446,27 +588,34 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
             children: <Widget>[
               // The panel itself. Its give under an over-drag is part of the
               // layer transform, so it costs a repaint and not a layout.
-              DrawBackdrop(
-                backdrop: widget.backdrop,
-                shape: () => const Capsule(),
-                // PATCH(songquery): 面板模糊半径 8 → 2，与 LiquidButton 的
-                // `..blur(2)` 对齐（本项目要求底栏与右侧搜索钮雾度一致）。
-                // 除这一处和 blurRadius 常量外未改上游 0.6.1。
-                effects: (BackdropEffectScope scope) => scope
-                  ..vibrancy()
-                  ..blur(2)
-                  ..lens(24, 24),
-                layerBlock: _panelLayerBlock,
-                highlight: widget.highlight ?? _standardRim,
-                onDrawSurface: drawContainer,
-                // The surface only paints src-over, so the isolating
-                // save-layer would change nothing but cost a pass.
-                isolateSurface: false,
-                repaint: _repaint,
-                child: _interactiveHighlight.wrapOverlay(
-                  child: SizedBox(
-                    height: _panelHeight,
+              //
+              // PATCH(songquery): `drawGlass == false` skips the glass and
+              // renders only what is inside it (see [drawGlass]).
+              if (!widget.drawGlass)
+                // PATCH(songquery): `drawGlass == false` 只渲染**内容** ——
+                // 不画玻璃，也**不画光**。
+                //
+                // 2026-12-03 用户：「tab 的拖动效果高光不对 而且上方还被切了一块」。
+                //
+                // 之前这里自己画了一层按压光（`IgnorePointer` + `CustomPaint`
+                // 调 `paintOverlay`）。那层光落在**玻璃之上**（我们的玻璃由
+                // `search_bar.dart` 的 `LiquidFusion` 画在另一层），白雾直接
+                // 糊在玻璃表面、把 rim 冲掉 —— 而 beta9 的光是**玻璃自己画**
+                // 的（`wrapOverlay` 在 `DrawBackdrop` 子树里）。
+                //
+                // 现在光交给 `LiquidFusion.pressSource`（见 `FusionPressSource`），
+                // 由玻璃的着色器画在里面；这里只留内容。
+                //
+                // ⚠️ 外面这层 `SizedBox` **不能省**：`Row` 的 `mainAxisSize`
+                // 是 max，但没有宽度约束时它会缩到内容宽度，内容于是顶到面板
+                // 左沿再被裁 —— 就是「上方被切了一块」。
+                SizedBox(
+                  height: _panelHeight,
+                  width: _maxWidth,
+                  child: _PanelContent(
+                    matrix: widget.contentMatrix,
                     width: _maxWidth,
+                    height: _panelHeight,
                     child: Padding(
                       padding: const EdgeInsets.all(_inset),
                       child: Row(
@@ -481,8 +630,53 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                       ),
                     ),
                   ),
+                )
+              else
+                DrawBackdrop(
+                  backdrop: widget.backdrop,
+                  shape: () => const Capsule(),
+                  // PATCH(songquery): 面板模糊半径 8 → 2，与 LiquidButton 的
+                  // `..blur(2)` 对齐（本项目要求底栏与右侧搜索钮雾度一致）。
+                  // 除这一处和 blurRadius 常量外未改上游 0.6.1。
+                  effects: (BackdropEffectScope scope) => scope
+                    ..vibrancy()
+                    ..blur(2)
+                    ..lens(24, 24),
+                  layerBlock: _panelLayerBlock,
+                  highlight: widget.highlight ?? _standardRim,
+                  onDrawSurface: drawContainer,
+                  // The surface only paints src-over, so the isolating
+                  // save-layer would change nothing but cost a pass.
+                  isolateSurface: false,
+                  repaint: _repaint,
+                  // PATCH(songquery, 2026-12-04): 面板上**不再画**那层按压光。
+                  //
+                  // 上游把 `_interactiveHighlight` 的径向光铺在整块面板上，半
+                  // 径是短边 1.5 倍（55dp 栏高 → 82.5dp，直径 165dp）—— 比一
+                  // 整条 182dp 的面板还宽。手指按在一格上，相邻两格跟着亮，
+                  // 用户的原话是「tab 栏光效诡异」「光效只能在当前按键生效」。
+                  //
+                  // 参考软件的光是画在**选中胶囊自己的形状里**（被 Capsule 裁
+                  // 掉），所以它只照亮那一个键。这里照做：光挪到胶囊的
+                  // `onDrawSurface`（见下面），面板这块只留内容。
+                  child: SizedBox(
+                      height: _panelHeight,
+                      width: _maxWidth,
+                      child: Padding(
+                        padding: const EdgeInsets.all(_inset),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: <Widget>[
+                            for (int i = 0; i < widget.children.length; i++)
+                              _TabSelection(
+                                selected: i == widget.selectedTabIndex,
+                                child: widget.children[i],
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                 ),
-              ),
 
               // The accent-tinted copy of the tabs: invisible on screen,
               // captured for the pill to draw through its glass. Only the
@@ -501,9 +695,18 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                     childSize: () => Size(_maxWidth, _rowHeight),
                     child: BackdropLayer(
                       backdrop: _tabsBackdrop,
+                      // PATCH(songquery, 2026-12-03): 回到 beta9 的 **1.0**。
+                      //
+                      // catalog 复刻时这里按上游 Kotlin 写成 `lerp(1, 1.2,
+                      // pressProgress)`。但用户现在的基准是「tab 栏拖动效果
+                      // 改回 0.1.3beta9」，而 beta9 这一份副本是 `_unitScale`
+                      // 恒 1.0 —— 按住/拖动时胶囊里那颗图标不放大，只有胶囊
+                      // 自己按 `78/56` 鼓。
+                      //
+                      // 想找回 1.2 就把下面那个 1 改成 `1 + .2 * pressProgress`。
                       child: LiquidBottomTabScale(
-                        notifier: const AlwaysStoppedAnimation<double>(0),
-                        scale: _unitScale,
+                        notifier: _repaint,
+                        scale: () => 1.0,
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
                             horizontal: _inset,
@@ -536,14 +739,19 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                 repaint: _repaint,
                 offset: () => _pillOffset,
                 childSize: () => Size(_tabWidth, _rowHeight),
-                // Both the press highlight and the drag animation need
-                // every event, so one inspector feeds both rather than two
-                // nested ones competing in the gesture arena.
-                //
-                // With motion reduced the pill takes no touches at all: a tap
-                // falls through to the tab under it, which is the selected
-                // one, and there is nothing to drag.
-                child: IgnorePointer(
+                // PATCH(songquery): `pillOpacity` 只影响**画面**，不影响手势 ——
+                // 胶囊淡出后仍然可以拖动选页签（`DragInspector` 在下面）。
+                // 用 `Opacity` 而不是不建：`_PaintShifted` 的布局尺寸参与命中
+                // 测试，抽掉会让手指在拖动中段丢掉这颗胶囊。
+                child: ListenableBuilder(
+                  listenable:
+                      widget.pillOpacity ?? const AlwaysStoppedAnimation(1.0),
+                  builder: (BuildContext context, Widget? child) => Opacity(
+                    opacity:
+                        (widget.pillOpacity?.value ?? 1.0).clamp(0.0, 1.0),
+                    child: child,
+                  ),
+                  child: IgnorePointer(
                   ignoring: !widget.isInteractive,
                   child: DragInspector(
                     // The pill is dragged along the bar.
@@ -573,62 +781,97 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
                       _interactiveHighlight.handleUp();
                       _animation.handleDragEnd();
                     },
+                    // PATCH(songquery): `drawGlass == false` 只跳过**面板**那块
+                    // 玻璃，选中胶囊照画 —— 胶囊承担的是「选中底色 + 按压光 + 拖
+                    // 动时的跟手反馈」，它不是面板玻璃的一部分。曾经在这里换成
+                    // `SizedBox.expand()`，结果整条底栏看起来「tab 栏和长按拖动
+                    // 都消失了」：手势还在（能选中），但一点视觉反馈都没有。
                     child: DrawBackdrop(
-                      backdrop: _pillBackdrop,
-                      shape: () => const Capsule(),
-                      effects: (BackdropEffectScope scope) {
-                        final double progress = _animation.pressProgress;
-                        scope.lens(
-                          10 * progress,
-                          14 * progress,
-                          chromaticAberration: true,
-                        );
-                        // The pill's own backdrop blurs the page by
-                        // [_AccentGlassBackdrop.blurRadius] *inside this
-                        // element's layer*, so that blur's reach has to be part
-                        // of what the element samples. Without it the blur runs
-                        // out of pixels at the pill's border and the pill wears
-                        // a ring of half-blurred, darkened backdrop.
-                        if (scope.padding < _AccentGlassBackdrop.blurRadius) {
-                          scope.padding = _AccentGlassBackdrop.blurRadius;
-                        }
-                      },
-                      highlight: () => Highlight.standard.copyWith(
-                        alpha: _animation.pressProgress,
-                      ),
-                      shadow: () => GlassShadow.standard.copyWith(
-                        alpha: _animation.pressProgress,
-                      ),
-                      innerShadow: () => GlassInnerShadow(
-                        radius: 8 * _animation.pressProgress,
-                        alpha: _animation.pressProgress,
-                      ),
-                      layerBlock: _pillLayerBlock,
-                      // The pill carries the light; it is not lit by it.
-                      receivesLight: false,
-                      onDrawSurface: (Canvas canvas, Size size) {
-                        final double progress = _animation.pressProgress;
-                        final Rect rect = Offset.zero & size;
-                        canvas.drawRect(
-                          rect,
-                          Paint()
-                            ..color =
-                                (isLight
-                                        ? const Color(0xFF000000)
-                                        : const Color(0xFFFFFFFF))
-                                    .withValues(alpha: 0.1 * (1 - progress)),
-                        );
-                        canvas.drawRect(
-                          rect,
-                          Paint()
-                            ..color = const Color(0xFF000000)
-                                .withValues(alpha: 0.03 * progress),
-                        );
-                      },
-                      isolateSurface: false,
-                      repaint: _repaint,
-                    ),
+                            backdrop: _pillBackdrop,
+                            shape: () => const Capsule(),
+                            effects: (BackdropEffectScope scope) {
+                              final double progress = _animation.pressProgress;
+                              scope.lens(
+                                10 * progress,
+                                14 * progress,
+                                chromaticAberration: true,
+                              );
+                              // The pill's own backdrop blurs the page by
+                              // [_AccentGlassBackdrop.blurRadius] *inside this
+                              // element's layer*, so that blur's reach has to be part
+                              // of what the element samples. Without it the blur runs
+                              // out of pixels at the pill's border and the pill wears
+                              // a ring of half-blurred, darkened backdrop.
+                              if (scope.padding <
+                                  _AccentGlassBackdrop.blurRadius) {
+                                scope.padding = _AccentGlassBackdrop.blurRadius;
+                              }
+                            },
+                            highlight: () => Highlight.standard.copyWith(
+                              alpha: _animation.pressProgress,
+                            ),
+                            shadow: () => GlassShadow.standard.copyWith(
+                              alpha: _animation.pressProgress,
+                            ),
+                            innerShadow: () => GlassInnerShadow(
+                              radius: 8 * _animation.pressProgress,
+                              alpha: _animation.pressProgress,
+                            ),
+                            layerBlock: _pillLayerBlock,
+                            // The pill carries the light; it is not lit by it.
+                            receivesLight: false,
+                            onDrawSurface: (Canvas canvas, Size size) {
+                              final double progress = _animation.pressProgress;
+                              final Rect rect = Offset.zero & size;
+                              canvas.drawRect(
+                                rect,
+                                Paint()
+                                  ..color =
+                                      (isLight
+                                              ? const Color(0xFF000000)
+                                              : const Color(0xFFFFFFFF))
+                                          .withValues(
+                                            alpha: 0.1 * (1 - progress),
+                                          ),
+                              );
+                              // 按压光（PATCH(songquery, 2026-12-04)：对齐参考
+                              // 软件）。
+                              //
+                              // 参考包（`com.kyant.backdrop.catalog`）的选中
+                              // 胶囊按住时是「底光 0.08p + 径向光 0.15p」，光
+                              // 心在**胶囊中心**、半径短边 1.5 倍，画在胶囊自己
+                              // 的表面里，于是被胶囊形状裁掉、不会漏到旁边的格
+                              // 子上。
+                              //
+                              // 上一版这里只有一层 `0.03p` 的黑色 —— 按住把胶
+                              // 囊拖起来的时候，胶囊是**变暗**的，不是发亮。
+                              // 那正是「光效有问题」：拖动时的光效整个反了。
+                              final Color light = colors.glow;
+                              canvas.drawRect(
+                                rect,
+                                Paint()
+                                  ..color = light.withValues(alpha: 0.08 * progress)
+                                  ..blendMode = BlendMode.plus,
+                              );
+                              canvas.drawRect(
+                                rect,
+                                Paint()
+                                  ..shader = ui.Gradient.radial(
+                                    rect.center,
+                                    size.shortestSide * 1.5,
+                                    <Color>[
+                                      light.withValues(alpha: 0.15 * progress),
+                                      light.withValues(alpha: 0),
+                                    ],
+                                  )
+                                  ..blendMode = BlendMode.plus,
+                              );
+                            },
+                            isolateSurface: false,
+                            repaint: _repaint,
+                          ),
                   ),
+                ),
                 ),
               ),
             ],
@@ -637,8 +880,20 @@ class _LiquidBottomTabsState extends State<LiquidBottomTabs>
       },
     );
   }
+}
 
-  static double _unitScale() => 1.0;
+/// 将真实面板局部坐标映射到未形变的副本内容行；行的原点已含横向让位和 4dp inset。
+@visibleForTesting
+Matrix4 accentPanelToRowTransform({
+  required Size panelSize,
+  required double rowGive,
+  required Matrix4 panelMatrix,
+}) {
+  return Matrix4.identity()
+    ..translateByDouble(-rowGive, -_inset, 0, 1)
+    ..translateByDouble(panelSize.width / 2, panelSize.height / 2, 0, 1)
+    ..multiply(panelMatrix)
+    ..translateByDouble(-panelSize.width / 2, -panelSize.height / 2, 0, 1);
 }
 
 /// The pill's backdrop: the page, and over it the accent-tinted glass copy of
@@ -729,6 +984,8 @@ class _AccentGlassBackdrop extends Backdrop {
     ?page.repaintNotifier,
     tabs,
     owner._repaint,
+    ?owner.widget.panelWidth,
+    ?owner.widget.contentMatrix,
   ]);
 
   @override
@@ -756,16 +1013,39 @@ class _AccentGlassBackdrop extends Backdrop {
       Paint()..color = owner._pageColor,
     );
 
-    // The page under the pill. Where the pill is bigger than the bar — the
-    // 11 logical pixels it grows past the row while pressed — this is what
-    // shows through, refracted by the pill's own lens.
+    // 胶囊超出真实面板的部分仍显示页面，由胶囊自己的lens折射。
     page.drawBackdrop(context);
 
     final LayerBackdropSource? row = tabs.source;
     if (row == null || !row.hasContent) return;
     final Matrix4? toRow = tabs.consumerToSourceTransform(consumer);
     if (toRow == null) return;
-    final Matrix4 toPill = Matrix4.copy(toRow);
+    final Size layoutSize = Size(owner._maxWidth, owner._panelHeight);
+    final double panelWidth = owner.widget.drawGlass
+        ? layoutSize.width
+        : (owner.widget.panelWidth?.value ?? layoutSize.width);
+    if (panelWidth <= 0) return;
+    final Size panelSize = Size(panelWidth, layoutSize.height);
+    final Matrix4 panelMatrix;
+    if (!owner.widget.drawGlass && owner.widget.contentMatrix != null) {
+      panelMatrix = owner.widget.contentMatrix!.value;
+    } else {
+      final GlassLayer panelLayer = GlassLayer()..reset(layoutSize);
+      owner._panelLayerBlock(panelLayer);
+      // helper 负责中心原点，不能再乘一次 GlassLayer 的中心变换。
+      panelMatrix = Matrix4.identity()
+        ..translateByDouble(panelLayer.translationX, panelLayer.translationY, 0, 1)
+        ..scaleByDouble(panelLayer.scaleX, panelLayer.scaleY, 1, 1);
+    }
+    final Matrix4 panelToRow = accentPanelToRowTransform(
+      panelSize: layoutSize,
+      rowGive: owner._panelOffset,
+      panelMatrix: panelMatrix,
+    );
+    final Matrix4 rowToPanel = Matrix4.copy(panelToRow);
+    if (rowToPanel.invert() == 0.0) return;
+    final Matrix4 toPanel = Matrix4.copy(rowToPanel)..multiply(toRow);
+    final Matrix4 toPill = Matrix4.copy(toPanel);
     if (toPill.invert() == 0.0) return;
 
     // The pill's whole padded layer, in the row's coordinates: exactly what
@@ -776,14 +1056,14 @@ class _AccentGlassBackdrop extends Backdrop {
     final Rect pillLayer = (Offset.zero & context.size).inflate(
       context.sampleMargin,
     );
-    final Rect window = MatrixUtils.transformRect(toRow, pillLayer);
+    final Rect window = MatrixUtils.transformRect(toPanel, pillLayer);
 
     final Size rowSize = row.sourceSize;
     final TextDirection direction = context.textDirection;
     final double dpr = context.devicePixelRatio;
     final GlassQuality quality = context.quality;
     const RoundedRectangularShape shape = _shape;
-    final GlassOutline outline = _rowOutlineFor(rowSize, direction);
+    final GlassOutline outline = _rowOutlineFor(panelSize, direction);
     final double progress = owner._animation.pressProgress;
 
     final Canvas canvas = context.canvas;
@@ -796,12 +1076,12 @@ class _AccentGlassBackdrop extends Backdrop {
     paintGlassShadow(
       canvas,
       Offset.zero,
-      rowSize,
+      panelSize,
       outline,
       GlassShadow.standard,
       dpr,
       cache: _shadowBake,
-      cacheKey: (rowSize, shape, direction, dpr),
+      cacheKey: (panelSize, shape, direction, dpr),
     );
 
     canvas.save();
@@ -809,7 +1089,7 @@ class _AccentGlassBackdrop extends Backdrop {
 
     // 2. The page through the copy's effects, over the window only.
     _scope.beginUpdate(
-      size: rowSize,
+      size: panelSize,
       textDirection: direction,
       shape: shape,
       devicePixelRatio: dpr,
@@ -819,17 +1099,8 @@ class _AccentGlassBackdrop extends Backdrop {
       ..vibrancy()
       ..blur(blurRadius)
       ..lens(24 * progress, 24 * progress);
-    // **The layer is the window as far as the clips let it reach.** The
-    // copy is clipped to the row just above, so a save-layer asked for the
-    // whole window is cut back to the row — and the lens, told its texture
-    // was the window, bent a smaller texture as if it were the bigger one.
-    // At rest the window and the row agree and the lens is off, so nothing
-    // showed. Pressed, the pill grows to 78 against a 56 row: the lens was
-    // handed a 56-tall texture it read as 100, put the row's edge some
-    // twenty pixels from where it is, and folded the page over on itself
-    // inside the frame — a pale band that came out plain white over a page
-    // of white cards. Telling the effects the region they really get keeps
-    // the bend on the row's edge.
+    // layerRect、裁切和lens都在真实面板局部空间，不能再用47dp内容行的边界。
+    // 这里保留原有窗口收敛策略；引擎snapshot的物理取整不在本次修复范围。
     final Rect layer = window.intersect(canvas.getLocalClipBounds());
     final List<ui.ImageFilter> filters = layer.isEmpty
         ? const <ui.ImageFilter>[]
@@ -846,7 +1117,7 @@ class _AccentGlassBackdrop extends Backdrop {
       );
     }
     canvas.save();
-    canvas.transform(toRow.storage);
+    canvas.transform(toPanel.storage);
     page.drawBackdrop(context);
     canvas.restore();
     for (int i = 0; i < filters.length; i++) {
@@ -864,6 +1135,10 @@ class _AccentGlassBackdrop extends Backdrop {
     // shows disappears from under it. The glow belongs on the bar, not in the
     // thing being looked at through a lens.
 
+    // 玻璃用面板坐标；文字和图标仍使用原内容行，不随新面板映射二次缩放。
+    final Rect rowWindow = MatrixUtils.transformRect(panelToRow, window);
+    canvas.save();
+    canvas.transform(rowToPanel.storage);
     final double scale = ui.lerpDouble(1.0, 1.2, progress)!;
     final double tabWidth = owner._tabWidth;
     final int count = owner.widget.tabsCount;
@@ -874,7 +1149,7 @@ class _AccentGlassBackdrop extends Backdrop {
         tabWidth,
         rowSize.height,
       );
-      if (!tab.overlaps(window)) continue;
+      if (!tab.overlaps(rowWindow)) continue;
       canvas.save();
       canvas.translate(tab.left, tab.top);
       _tabOutlineFor(tab.size, direction).clip(canvas);
@@ -890,11 +1165,13 @@ class _AccentGlassBackdrop extends Backdrop {
     }
     canvas.restore();
 
+    canvas.restore();
+
     // 4. The copy's rim, fading in with the press.
     paintGlassHighlight(
       canvas,
       Offset.zero,
-      rowSize,
+      panelSize,
       outline,
       Highlight.standard.copyWith(alpha: progress),
       _rowCorners!,
@@ -1051,4 +1328,50 @@ class _ClipToNothing extends CustomClipper<Rect> {
 
   @override
   bool shouldReclip(covariant CustomClipper<Rect> oldClipper) => false;
+}
+
+/// 面板内容的形变层 —— 与 beta9 的 `_panelLayerBlock` 同构：**只包内容**，
+/// 不包选中胶囊（胶囊是 `Stack` 里的兄弟，有它自己的 `78/56`）。
+///
+/// `matrix` 为 null 或单位矩阵时也保留这一层：`Transform` 进出树会让
+/// `Row` 换父、每个 tab 的 State 重建，按压中途重建就会把弹簧丢掉。
+class _PanelContent extends StatelessWidget {
+  const _PanelContent({
+    required this.matrix,
+    required this.width,
+    required this.height,
+    required this.child,
+  });
+
+  final ValueListenable<Matrix4>? matrix;
+  final double width;
+  final double height;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final ValueListenable<Matrix4>? m = matrix;
+    // 原点 = 面板中心，与 `GlassLayer` 以元素中心缩放一致。
+    final Offset origin = Offset(width / 2, height / 2);
+    if (m == null) {
+      return Transform(
+        alignment: Alignment.topLeft,
+        origin: origin,
+        transform: Matrix4.identity(),
+        child: child,
+      );
+    }
+    return ListenableBuilder(
+      listenable: m,
+      builder: (BuildContext context, Widget? inner) => Transform(
+        alignment: Alignment.topLeft,
+        origin: origin,
+        transform: m.value,
+        // 视觉形变：热区必须留在原地，否则拖动坐标会被矩阵带偏。
+        transformHitTests: false,
+        child: inner,
+      ),
+      child: child,
+    );
+  }
 }

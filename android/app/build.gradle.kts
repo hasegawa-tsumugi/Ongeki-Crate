@@ -5,7 +5,10 @@ plugins {
 }
 
 android {
-    namespace = "dev.tsumugi.songquery"
+    // 包名 / 命名空间统一为 com.tsumugi.ogkcrate（2026-11-27 用户指定，
+    // 旧的 dev.tsumugi.songquery 作废）。改这两行之后 MainActivity 的 package
+    // 声明与源码目录必须一起搬，否则启动时找不到 Activity。
+    namespace = "com.tsumugi.ogkcrate"
     compileSdk = flutter.compileSdkVersion
     // 各插件（jni / shared_preferences_android / sqflite_android /
     // url_launcher_android）都要求 28.2.13676358；高版本向后兼容，
@@ -18,7 +21,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.tsumugi.songquery"
+        applicationId = "com.tsumugi.ogkcrate.publicpreview"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -42,13 +45,6 @@ android {
         }
     }
 
-    buildTypes {
-        release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
-        }
-    }
 }
 
 kotlin {

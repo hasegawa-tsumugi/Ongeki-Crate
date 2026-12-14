@@ -121,16 +121,32 @@ float radiusOf(int i) {
     return uRadii1.w;
 }
 
+// The fused field: each shape's signed distance combined by a polynomial
+// smooth-min, so two shapes that approach each other bulge towards one another
+// before they touch and grow a concave neck as they arrive.
+//
+// PATCH(songquery): pulled out of `main` so the normal can be read off it by
+// centre differences — both have to evaluate exactly the same field.
+float fieldAt(vec2 q, int count, float k) {
+    float sd = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        if (i >= count) break;
+        vec4 s = shapeAt(i);
+        float d = sdRoundedRect(q - s.xy, s.zw, radiusOf(i));
+        if (i == 0) {
+            sd = d;
+        } else {
+            float w = clamp(0.5 + 0.5 * (sd - d) / k, 0.0, 1.0);
+            sd = mix(sd, d, w) - k * w * (1.0 - w);
+        }
+    }
+    return sd;
+}
+
 void main() {
     vec2 coord = FlutterFragCoord().xy / uTextureSize * uLayerSize;
     vec2 p = coord + uOffset;
 
-    // The fused field, and the normal that goes with it: the polynomial
-    // smooth-min blends the two distances, and the same weight blends the two
-    // gradients, so the normal turns through the neck instead of snapping from
-    // one edge to the other.
-    float sd = 0.0;
-    vec2 grad = vec2(0.0, 1.0);
     int count = int(uCount);
     if (count == 0) {
         // Nothing to draw, and the fragment is emphatically not inside a shape
@@ -142,27 +158,49 @@ void main() {
     }
     float k = max(uSmoothing, 0.0001);
 
-    for (int i = 0; i < 8; ++i) {
-        if (i >= count) break;
-        vec4 s = shapeAt(i);
-        float r = radiusOf(i);
-        vec2 q = p - s.xy;
-        vec2 halfSize = s.zw;
-        float d = sdRoundedRect(q, halfSize, r);
-        vec2 g = gradSdRoundedRect(
-            q,
-            halfSize,
-            min(r * 1.5, min(halfSize.x, halfSize.y))
-        );
-        if (i == 0) {
-            sd = d;
-            grad = g;
-        } else {
-            float w = clamp(0.5 + 0.5 * (sd - d) / k, 0.0, 1.0);
-            sd = mix(sd, d, w) - k * w * (1.0 - w);
-            grad = normalize(mix(grad, g, w) + vec2(1e-6, 0.0));
-        }
-    }
+    // The fused field: every shape's distance, combined by the polynomial
+    // smooth-min.
+    float sd = fieldAt(p, count, k);
+
+    // The normal, as a centre difference of the *field*.
+    //
+    // PATCH(songquery): upstream blended each shape's own gradient by the same
+    // smooth-min weight and normalised the result. That is correct wherever one
+    // shape dominates, and degenerate exactly where the fusion is the point: in
+    // the middle of a neck the capsule's outward normal (+1, 0) and the circle's
+    // (-1, 0) are opposite, so the blend is ≈ 0 and `normalize` returns noise.
+    // On device this showed up as a flickering vertical seam down the neck —
+    // the refraction dragged the backdrop in from a random direction every
+    // frame — so the one place that had to read as liquid read as a crack.
+    //
+    // A difference quotient reads the field itself, which is a well-behaved
+    // scalar everywhere, including the saddle. Down the centre of a neck the
+    // steepest direction is across the neck (±y), which is also the physically
+    // right one: a neck is a thin sheet of glass, and light bends across its
+    // thickness, not along it.
+    //
+    // Cost: four more field evaluations. One shape is a single rounded-rect
+    // distance, so a two-shape body — the common case — is ten.
+    float e = 0.75;
+    float dx = fieldAt(p + vec2(e, 0.0), count, k) -
+        fieldAt(p - vec2(e, 0.0), count, k);
+    float dy = fieldAt(p + vec2(0.0, e), count, k) -
+        fieldAt(p - vec2(0.0, e), count, k);
+    vec2 grad = normalize(vec2(dx, dy) + vec2(1e-6, 0.0));
+
+    // How much the fusion has flattened the field. On a lone shape the distance
+    // is a true distance, so |∇sd| is 1; down the middle of a neck two competing
+    // distances cancel and the smooth-min levels the field out, so it drops
+    // towards 0.
+    //
+    // PATCH(songquery): the refraction is scaled by it. A neck is a thin sheet of
+    // glass — the whole of it is only a few logical pixels thick — so it cannot
+    // bend the backdrop the way the rim of a lone button does, and pretending it
+    // can is what drew a dark seam down the middle: there the normal flips from
+    // one side of the neck to the other between two pixels, so the sample jumped
+    // 2 × travel across it. Scaling by the flattening also leaves the rim alone,
+    // which is right: the rim is meant to run along the neck's silhouette.
+    float slope = clamp(length(vec2(dx, dy)) / (2.0 * e), 0.0, 1.0);
 
     // About a pixel and a half of coverage, so the silhouette is not
     // stair-stepped — there is no path here for the canvas to anti-alias.
@@ -179,6 +217,7 @@ void main() {
     if (uRefractionHeight > 0.0 && depth < uRefractionHeight) {
         travel = circleMap(1.0 - depth / uRefractionHeight) * uRefractionAmount;
     }
+    travel *= mix(0.5, 1.0, slope);
     vec2 sampleAt = coord - grad * travel;
 
     vec4 glass = evalContent(sampleAt);

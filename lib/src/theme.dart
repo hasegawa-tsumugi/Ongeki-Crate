@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import 'motion.dart';
@@ -49,10 +50,46 @@ extension AppColors on BuildContext {
         circuitOpacity,
         0,
       ]);
+
+  /// 电路板纹理相对「整幅铺满一张卡」的放大倍数。
+  ///
+  /// 1.0 = 原图 2500×600 整幅刚好铺满 366dp 宽的卡片（= 6.83 图片像素/dp）；
+  /// **3.0 = 放大三倍**（2026-12-01 用户先定 2×、看过之后又要求「再放大
+  /// 1.5 倍」⇒ 2 × 1.5 = 3）。数字越大，同一块面积里能看到的走线越少、
+  /// 焊盘越大，从「细密底纹」变成「能看清结构的板子」。
+  ///
+  /// 为什么用倍数而不是直接写 `scale`：`scale` 的语义是「每 dp 占多少**图片
+  /// 像素**」，**越小 = 放得越大**（方向是反的），直接写 2.2769 没人看得出
+  /// 那是「三倍」。见 [circuitTextureScale]。
+  double get circuitTextureZoom => 3;
+
+  /// 电路板纹理的显示倍率（`DecorationImage.scale`）= 每个 dp 占多少图片像素。
+  ///
+  /// ## 这里有个必须知道的坑：默认 `fit` 会让 `scale` 彻底失效
+  ///
+  /// `DecorationImage` 不显式给 `fit` 时是 `BoxFit.scaleDown`，那条路径上
+  /// `applyBoxFit` 拿到的是 `inputSize / scale` —— 宽高**同除**、比例恒定，
+  /// 于是 `destinationSize` 永远被撑成「整幅图 contain 到输出宽度」，
+  /// **`scale` 一像素都不影响渲染**。
+  ///
+  /// 2026-11-29 那次把 `.5` 当成「放大一倍」写进来，实际什么都没发生；
+  /// 而且那个等效倍数还跟着卡宽漂（320dp 屏 7.81×、366dp 6.83×）。
+  /// 所以 [cardCircuit] 必须显式给 `fit: BoxFit.none` ——
+  /// 那条分支才是「按原始像素画、`scale` 说了算」，且与容器尺寸无关。
+  /// `circuit_texture_test.dart` 把这一点钉死了。
+  ///
+  /// `2500 / 366` 是「整幅铺满一张卡」的基准；除以 [circuitTextureZoom] 就是
+  /// 放大后的每-dp 像素数。
+  double get circuitTextureScale => 2500 / 366 / circuitTextureZoom;
+
+  /// 电路板纹理。全项目只有这一个入口 —— 见 [circuitTextureScale]。
   DecorationImage get cardCircuit => DecorationImage(
         image: const AssetImage('assets/tex/bg_circuit.webp'),
         repeat: ImageRepeat.repeat,
         alignment: Alignment.centerLeft,
+        scale: circuitTextureScale,
+        // 不加这行 `scale` 完全无效，理由见 [circuitTextureScale]。
+        fit: BoxFit.none,
         colorFilter: circuitFilter,
       );
   SystemUiOverlayStyle get systemBars => SystemUiOverlayStyle(
@@ -263,29 +300,78 @@ class WordSafeText extends StatelessWidget {
   }
 }
 
-class AppInfoRow extends StatelessWidget {
-  const AppInfoRow(this.label, this.value, {super.key});
-  final String label, value;
+/// 复制手势的长按判定时长。
+///
+/// Flutter 默认是 `kLongPressTimeout` = 500ms。复制是高频操作，半秒才响应
+/// 手感很钝（连续按几行时会觉得每次都在等），2026-11-27 用户要求收到 300ms。
+const Duration kCopyLongPressDuration = Duration(milliseconds: 300);
+
+/// 长按手势的唯一入口（复制全部走它）。
+///
+/// 为什么不用 `GestureDetector.onLongPress`：它内部恒用 `kLongPressTimeout`
+/// (500ms)，`GestureDetector` 与 `InkWell` 都没有暴露时长的参数。想改只能
+/// 自己塞一个 `LongPressGestureRecognizer`，所以这里包一层 `RawGestureDetector`。
+///
+/// 默认 `HitTestBehavior.opaque`：整块（含文字之间的空隙）都能按到，
+/// 不用精确压在那串字上。
+class AppLongPress extends StatelessWidget {
+  const AppLongPress({
+    super.key,
+    required this.onLongPress,
+    required this.child,
+    this.behavior = HitTestBehavior.opaque,
+  });
+
+  final VoidCallback onLongPress;
+  final Widget child;
+  final HitTestBehavior behavior;
+
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          SizedBox(
-              width: 88,
-              child: Text(label,
-                  style: TextStyle(
-                      color: context.cardMuted,
-                      fontSize: AppTokens.captionFontSize,
-                      height: 1.7))),
-          const SizedBox(width: 8),
-          Expanded(
-              child: Text(value,
-                  style: TextStyle(
-                      color: context.cardInk,
-                      fontSize: AppTokens.bodyFontSize,
-                      height: 1.7))),
-        ]),
+  Widget build(BuildContext context) => RawGestureDetector(
+        behavior: behavior,
+        gestures: <Type, GestureRecognizerFactory>{
+          LongPressGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+            // 识别器本身由 RawGestureDetector 复用，只有初次或类型变化才新建；
+            // 回调每次 build 都会通过 initializer 更新，所以闭包可以随帧变。
+            () => LongPressGestureRecognizer(duration: kCopyLongPressDuration),
+            (recognizer) => recognizer.onLongPress = onLongPress,
+          ),
+        },
+        child: child,
       );
+}
+
+class AppInfoRow extends StatelessWidget {
+  /// [onLongPress] 让这一行单独可复制：详情页里「长按哪一项就复制哪一项」，
+  /// 传 null 表示该字段没有值，不挂手势（复制一个「—」没有意义）。
+  const AppInfoRow(this.label, this.value, {super.key, this.onLongPress});
+  final String label, value;
+  final VoidCallback? onLongPress;
+  @override
+  Widget build(BuildContext context) {
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(
+            width: 88,
+            child: Text(label,
+                style: TextStyle(
+                    color: context.cardMuted,
+                    fontSize: AppTokens.captionFontSize,
+                    height: 1.7))),
+        const SizedBox(width: 8),
+        Expanded(
+            child: Text(value,
+                style: TextStyle(
+                    color: context.cardInk,
+                    fontSize: AppTokens.bodyFontSize,
+                    height: 1.7))),
+      ]),
+    );
+    if (onLongPress == null) return row;
+    return AppLongPress(onLongPress: onLongPress!, child: row);
+  }
 }
 
 class OfficialTitle extends StatelessWidget {
@@ -357,7 +443,6 @@ class OfficialBackground extends StatelessWidget {
         child: child,
       );
 }
-
 
 /// 页面路由：**过场保持 0ms**。
 ///
@@ -566,7 +651,7 @@ class FontRoles extends ThemeExtension<FontRoles> {
 
   /// 与 RN `CATALOG.schemes` 一一对应；未知方案按 `official` 处理。
   factory FontRoles.forScheme(String scheme) => switch (scheme) {
-        'classic' => const FontRoles(content: 'SEGA', numeric: 'Josefin'),
+        'classic' => const FontRoles(content: 'MPLUS1p', numeric: 'Josefin'),
         'system' => const FontRoles(),
         _ => const FontRoles(
             content: 'Official',
@@ -607,7 +692,7 @@ ThemeData buildTheme(String scheme,
   final disabledInk = dark ? const Color(0xFFAAAAAA) : const Color(0xFF666666);
   final roles = FontRoles.forScheme(scheme);
   final label = roles.label;
-  final fallback = scheme == 'official' ? const ['MPLUS1p', 'MiSans'] : null;
+  final fallback = scheme == 'official' ? const ['MPLUS1p'] : null;
   final controlText = TextStyle(
       fontFamily: label,
       fontFamilyFallback: fallback,
@@ -634,7 +719,7 @@ ThemeData buildTheme(String scheme,
     ),
     fontFamily: label,
     fontFamilyFallback:
-        scheme == 'official' ? const ['MPLUS1p', 'MiSans'] : null,
+        scheme == 'official' ? const ['MPLUS1p'] : null,
     appBarTheme: AppBarTheme(
       backgroundColor: surface,
       foregroundColor: cardInk,
@@ -647,7 +732,7 @@ ThemeData buildTheme(String scheme,
           fontWeight: FontWeight.bold,
           color: cardInk,
           fontFamilyFallback:
-              scheme == 'official' ? const ['MPLUS1p', 'MiSans'] : null),
+              scheme == 'official' ? const ['MPLUS1p'] : null),
     ),
     filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
@@ -723,7 +808,7 @@ ThemeData buildTheme(String scheme,
           displayColor: ink,
           fontFamily: label,
           fontFamilyFallback:
-              scheme == 'official' ? const ['MPLUS1p', 'MiSans'] : null,
+              scheme == 'official' ? const ['MPLUS1p'] : null,
         )
         .copyWith(
           titleMedium:

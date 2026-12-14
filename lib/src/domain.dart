@@ -1102,15 +1102,45 @@ class SongEngine {
             for (final alias in song.aliases)
               if (normalize(alias).isNotEmpty)
                 _SearchTerm(song, alias, normalize(alias), '别名', 1),
+            ..._bylineTerms(song),
           ],
         ];
+
+  /// 作者与谱师：都是「谁做的」这一层，命中要能带出歌，但不能压过曲名。
+  ///
+  /// 谱师在数据里挂在每个难度上（同一人常写遍四个难度），先按去重收一次，
+  /// 否则同一首歌会被同一个谱师反复命中四条。
+  static Iterable<_SearchTerm> _bylineTerms(Song song) sync* {
+    final artist = (song.artist ?? '').trim();
+    if (artist.isNotEmpty && normalize(artist).isNotEmpty) {
+      yield _SearchTerm(song, artist, normalize(artist), '作者', .85);
+    }
+    final designers = {
+      for (final chart in song.charts)
+        if ((chart.designer ?? '').trim().isNotEmpty) chart.designer!.trim(),
+    };
+    for (final designer in designers) {
+      if (normalize(designer).isEmpty) continue;
+      yield _SearchTerm(song, designer, normalize(designer), '谱师', .8);
+    }
+  }
+
+  /// 各字段在三个阶段的基础分。曲名/别名在上，作者/谱师在下。
+  static const _fieldBase = <String, List<double>>{
+    '别名': [900, 500, 200],
+    '曲名': [880, 480, 190],
+    '读音': [860, 440, 170],
+    '作者': [700, 360, 140],
+    '谱师': [660, 330, 130],
+  };
+
   final List<Song> songs;
   final List<_SearchTerm> _terms;
 
   List<SongHit> search(String raw, {int limit = 60}) {
     final query = raw.trim();
     if (query.isEmpty || limit <= 0) return const [];
-    final numeric = _nfkcFold(query).trim();
+    final numeric = _nfkcFold(query).trim().replaceFirst(RegExp(r'^#+'), '');
     if (RegExp(r'^\d+$').hasMatch(numeric)) {
       final stripped = numeric.replaceFirst(RegExp(r'^0+(?=\d)'), '');
       final variants = {numeric, numeric.padLeft(6, '0'), stripped};
@@ -1118,6 +1148,19 @@ class SongEngine {
       if (ids.isNotEmpty) {
         return ids
             .map((song) => SongHit(song, 'ID $query', 1000))
+            .take(limit)
+            .toList();
+      }
+      final prefix = numeric.length < 4
+          ? const <Song>[]
+          : songs
+              .where((song) =>
+                  song.id.startsWith(numeric) ||
+                  song.id.startsWith(stripped))
+              .toList();
+      if (prefix.isNotEmpty) {
+        return prefix
+            .map((song) => SongHit(song, 'ID $query', 760))
             .take(limit)
             .toList();
       }
@@ -1135,23 +1178,7 @@ class SongEngine {
           _ => false,
         };
         if (!matches) continue;
-        final base = switch (stage) {
-          0 => (term.field == '别名'
-              ? 900.0
-              : term.field == '曲名'
-                  ? 880.0
-                  : 860.0),
-          1 => (term.field == '别名'
-              ? 500.0
-              : term.field == '曲名'
-                  ? 480.0
-                  : 440.0),
-          _ => (term.field == '别名'
-              ? 200.0
-              : term.field == '曲名'
-                  ? 190.0
-                  : 170.0),
-        };
+        final base = _fieldBase[term.field]?[stage] ?? 170.0;
         final coverage = math
             .min(1.0, needle.length / math.max(1, term.key.length))
             .toDouble();

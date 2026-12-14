@@ -49,6 +49,7 @@ class DragInspector extends StatefulWidget {
     this.onDragEnd,
     this.onDragCancel,
     this.onTap,
+    this.onInsideChanged,
     this.claimAxis,
     this.onClaim,
     this.behavior = HitTestBehavior.opaque,
@@ -65,6 +66,21 @@ class DragInspector extends StatefulWidget {
 
   final VoidCallback? onDragEnd;
   final VoidCallback? onDragCancel;
+
+  /// Whether the pointer is still **on this element**, reported whenever it
+  /// changes while the finger is down.
+  ///
+  /// PATCH(songquery): not in upstream 0.6.1.
+  ///
+  /// [onTap] already refuses to fire once the finger has wandered off, but a
+  /// press *highlight* kept glowing regardless: the finger slid off the button
+  /// and the glass stayed lit until it lifted. 2026-12-03 user: 「长按在按钮
+  /// 范围内切换 触摸位置切出按钮范围内显示按键效果」 — the glow has to follow
+  /// whether the finger is still on the control, the way a Material ripple
+  /// does.
+  ///
+  /// `true` when the finger comes back on, `false` when it leaves.
+  final ValueChanged<bool>? onInsideChanged;
 
   /// The pointer lifted on the element without the gesture being taken over.
   ///
@@ -152,6 +168,13 @@ class _DragInspectorState extends State<DragInspector> {
   /// Whether this gesture can no longer be a tap: the pointer left the
   /// element, and Compose does not let a press come back from that.
   bool _tapCancelled = false;
+
+  /// Last reported "is the finger still on the element" state, so
+  /// [DragInspector.onInsideChanged] fires on transitions only.
+  ///
+  /// Unlike [_tapCancelled] this one **does** come back: sliding off and back
+  /// on re-lights the press even though the tap is already lost.
+  bool _inside = true;
 
   /// Every scrollable above this one and where it stood when the finger went
   /// down, while a gesture is in progress.
@@ -330,6 +353,7 @@ class _DragInspectorState extends State<DragInspector> {
         if (_pointer != null) return;
         _pointer = event.pointer;
         _tapCancelled = false;
+        _inside = true;
         if (widget.onTap != null || widget.onDragCancel != null) {
           _watchScrolls();
           _routes.watch(context, event.position);
@@ -351,8 +375,13 @@ class _DragInspectorState extends State<DragInspector> {
         if (_pointer == null) return;
         // Only the tap is lost: a drag goes on following the finger wherever
         // it goes, as a slider's thumb must.
-        if (!_tapCancelled && !_isOnElement(event.localPosition)) {
+        final bool on = _isOnElement(event.localPosition);
+        if (!_tapCancelled && !on) {
           _tapCancelled = true;
+        }
+        if (on != _inside) {
+          _inside = on;
+          widget.onInsideChanged?.call(on);
         }
         widget.onDrag?.call(event.localPosition, event.localDelta, _size);
       },
