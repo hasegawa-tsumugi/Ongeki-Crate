@@ -1,7 +1,7 @@
 name: songquery_flutter
 description: Ongeki song query app rewritten in Flutter.
 publish_to: none
-version: 0.2.2-beta3
+version: 0.3.0
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -60,6 +60,8 @@ flutter:
     - assets/ongeki_rank/
     - assets/ongeki_rating/
     - assets/ongeki_title/
+    - assets/ongeki_logos/
+    - assets/ongeki_chart/
     - assets/fonts/LICENSE-MPLUS1p.txt
     - assets/fonts/LICENSE-JosefinSans.txt
     - assets/fonts/THIRD-PARTY-NOTICES.txt

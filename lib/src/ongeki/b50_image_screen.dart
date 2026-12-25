@@ -84,12 +84,10 @@ class _B50ImageScreenState extends State<B50ImageScreen> {
   /// 生成时刻固定一次：长图页脚的日期和相册文件名必须是同一时间。
   late final DateTime _at = DateTime.now();
 
-  String get _stamp =>
-      '${_at.year}-${_two(_at.month)}-${_two(_at.day)} '
+  String get _stamp => '${_at.year}-${_two(_at.month)}-${_two(_at.day)} '
       '${_two(_at.hour)}:${_two(_at.minute)}';
 
-  String get _name =>
-      'ongeki-b50-${_at.year}${_two(_at.month)}${_two(_at.day)}'
+  String get _name => 'ongeki-b50-${_at.year}${_two(_at.month)}${_two(_at.day)}'
       '-${_two(_at.hour)}${_two(_at.minute)}';
 
   static String _two(int value) => value.toString().padLeft(2, '0');
@@ -100,7 +98,10 @@ class _B50ImageScreenState extends State<B50ImageScreen> {
     _generate();
   }
 
+  bool get _working => _busy || _saving || _sharing;
+
   Future<void> _generate() async {
+    if (_working) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -130,7 +131,7 @@ class _B50ImageScreenState extends State<B50ImageScreen> {
 
   Future<void> _save() async {
     final bytes = _bytes;
-    if (bytes == null || _saving) return;
+    if (bytes == null || _working) return;
     setState(() => _saving = true);
     glassHint.show('正在保存…');
     try {
@@ -145,7 +146,7 @@ class _B50ImageScreenState extends State<B50ImageScreen> {
 
   Future<void> _share() async {
     final bytes = _bytes;
-    if (bytes == null || _sharing) return;
+    if (bytes == null || _working) return;
     setState(() => _sharing = true);
     try {
       await b50PosterSharer(bytes, _name, _shareText(widget.best));
@@ -165,44 +166,37 @@ class _B50ImageScreenState extends State<B50ImageScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        backgroundColor: const Color(0xFF15111C),
-        body: SafeArea(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 10, 12, 6),
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'B50 分享图',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    _RoundButton(
-                      semantics: '关闭',
-                      icon: Icons.close,
-                      onTap: () => Navigator.pop(context),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(child: _body(context)),
-              _actions(context),
-            ],
-          ),
-        ),
-      );
+  Widget build(BuildContext context) => BackSurface(
+      dark: true,
+      child: Scaffold(
+          backgroundColor: const Color(0xFF15111C),
+          body: SafeArea(
+              child: Column(children: [
+            const Padding(
+                padding: EdgeInsets.fromLTRB(
+                    BackSurface.left + BackSurface.diameter + 12,
+                    BackSurface.top,
+                    16,
+                    16),
+                child: SizedBox(
+                    height: BackSurface.diameter,
+                    width: double.infinity,
+                    child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text('B50 分享图',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold))))),
+            Expanded(child: _body(context)),
+            _actions(context)
+          ]))));
 
   Widget _body(BuildContext context) {
     if (_error != null) {
       return Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -270,7 +264,7 @@ class _B50ImageScreenState extends State<B50ImageScreen> {
   }
 
   Widget _actions(BuildContext context) {
-    final ready = _bytes != null && !_busy;
+    final ready = _bytes != null && !_working;
     final style = FilledButton.styleFrom(
       backgroundColor: AppPalette.magenta,
       foregroundColor: Colors.white,
@@ -291,7 +285,7 @@ class _B50ImageScreenState extends State<B50ImageScreen> {
                 child: FilledButton.icon(
                   key: const ValueKey('b50-save-button'),
                   style: style,
-                  onPressed: ready && !_saving ? _save : null,
+                  onPressed: ready ? _save : null,
                   icon: _saving
                       ? const SizedBox(
                           width: 16,
@@ -313,7 +307,7 @@ class _B50ImageScreenState extends State<B50ImageScreen> {
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(46),
                   ),
-                  onPressed: ready && !_sharing ? _share : null,
+                  onPressed: ready ? _share : null,
                   icon: _sharing
                       ? const SizedBox(
                           width: 16,
@@ -330,37 +324,4 @@ class _B50ImageScreenState extends State<B50ImageScreen> {
       ),
     );
   }
-}
-
-/// 黑底上的圆形图标钮。和曲绘查看器右上角那两枚同一观感。
-class _RoundButton extends StatelessWidget {
-  const _RoundButton({
-    required this.semantics,
-    required this.icon,
-    required this.onTap,
-  });
-
-  final String semantics;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        button: true,
-        label: semantics,
-        child: InkWell(
-          onTap: onTap,
-          customBorder: const CircleBorder(),
-          child: Container(
-            width: 38,
-            height: 38,
-            alignment: Alignment.center,
-            decoration: const BoxDecoration(
-              color: Color(0x66000000),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: Colors.white, size: 20),
-          ),
-        ),
-      );
 }

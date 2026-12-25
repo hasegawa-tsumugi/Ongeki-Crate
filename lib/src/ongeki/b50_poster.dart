@@ -309,10 +309,10 @@ class B50Poster extends StatelessWidget {
   }
 
   /// 段名后面的计数：英文只留数字，中文跟「张」（「NEW 10 张」中英混排太难看）。
-  String _countLabel(int count) =>
-      chineseLabels ? '$count 张' : '$count';
+  String _countLabel(int count) => chineseLabels ? '$count 张' : '$count';
 
   String _ratingNote() {
+    if (best.externallyRated) return '';
     final shown = best.shown;
     final calc = best.calc;
     final buffer = StringBuffer();
@@ -592,7 +592,8 @@ class B50Poster extends StatelessWidget {
       ...best.best50,
       if (best.showPlatinum) ...best.plat50,
     ];
-    final missing = charts.where((chart) => jackets?.imageFor(chart) == null).length;
+    final missing =
+        charts.where((chart) => jackets?.imageFor(chart) == null).length;
     const base = '曲绘 otoge-db · 按 Re:Fresh 规则本机重算';
     return missing > 0 ? '$base · $missing 张缺曲绘' : base;
   }
@@ -717,9 +718,8 @@ class _PosterCard extends StatelessWidget {
 
   Widget _jacketBox() {
     final difficulty = _diffColor[chart.diffName] ?? _diffColor['MAS']!;
-    final constText = chart.constValue == null
-        ? '?'
-        : formatConst(chart.constValue!);
+    final constText =
+        chart.constValue == null ? '?' : formatConst(chart.constValue!);
     return Container(
       width: _jacket,
       height: _jacket,
@@ -899,7 +899,8 @@ Widget _chipRow(GekiChart chart) {
   );
 }
 
-Widget _chip(String text, Color background, Color foreground, {Color? border}) =>
+Widget _chip(String text, Color background, Color foreground,
+        {Color? border}) =>
     Container(
       height: 14,
       padding: const EdgeInsets.symmetric(horizontal: 5),
@@ -950,6 +951,7 @@ String? _sourceLabel(String server) => switch (server) {
       'rin' => 'RinNET',
       'official' => 'オンゲキ-NET',
       'nageki' => 'Nageki-Net',
+      'otogame' => 'Otogame',
       '' => null,
       _ => server,
     };

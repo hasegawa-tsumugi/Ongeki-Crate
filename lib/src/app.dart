@@ -23,11 +23,17 @@ import 'bottom_bar.dart';
 import 'domain.dart';
 import 'glass_hint.dart';
 import 'motion.dart';
+import 'ongeki/achievement.dart';
+import 'ongeki/public_demo.dart';
+import 'ongeki/chart_performance.dart';
 import 'ongeki/ongeki_ui.dart';
+import 'ongeki/player_binding.dart';
+import 'ongeki/rating.dart';
+import 'ongeki/release_logo.dart';
 import 'ongeki/sdvx_chart.dart';
+import 'ongeki/public_song_id.dart';
 import 'prefetch.dart';
 import 'repository.dart';
-import 'ongeki/public_demo.dart';
 import 'screens.dart';
 import 'search_bar.dart';
 import 'theme.dart';
@@ -194,7 +200,7 @@ class _SongQueryAppState extends State<SongQueryApp> {
       setState(() => _busy = false);
       return;
     }
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppDialog<bool>(
       context: dialogContext,
       builder: (context) => Dialog(
         key: const ValueKey('data-update-dialog'),
@@ -933,7 +939,25 @@ class _HomeScreenState extends State<HomeScreen>
                         child: _buildResults(widget.dataset, _groups,
                             searchBarClearance: searchBarClearance)),
                   ]),
-                  ToolsPlaceholderScreen(onB50: _openB50),
+                  ToolsPlaceholderScreen(
+                    onB50: _openB50,
+                    onAchievement: widget.dataset == null
+                        ? null
+                        : () => Navigator.of(context).push(AppRoute(
+                              builder: (_) => AchievementScreen(
+                                dataset: widget.dataset!,
+                                jacket: (song, size) =>
+                                    _Jacket(artwork: song.artwork, size: size),
+                                onOpen: (song, chart, id) =>
+                                    Navigator.of(context).push(AppRoute(
+                                  builder: (_) => _ChartInfoScreen(
+                                      song: song,
+                                      initialChart: chart,
+                                      musicId: id),
+                                )),
+                              ),
+                            )),
+                  ),
                   ProfilePlaceholderScreen(
                       onBinding: () => showPublicDemo(context),
                       onSettings: _openSettings,
@@ -1079,8 +1103,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (_listController.hasClients) {
       _listController.animateTo(
         0,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
+        duration: Motion.slide,
+        curve: Motion.easeOut,
       );
     }
   }
@@ -1173,6 +1197,7 @@ class _HomeScreenState extends State<HomeScreen>
     // 键盘先收：面板要占下半屏，键盘留着只会把可点区域挤没。
     _searchFocus.unfocus();
     await showModalBottomSheet<void>(
+      sheetAnimationStyle: Motion.modalStyle(context),
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -1474,7 +1499,19 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _openB50() => Navigator.of(context).push(
-        AppRoute(builder: (_) => B50Screen(dataset: widget.dataset)),
+        AppRoute(
+          builder: (_) => B50Screen(
+            dataset: widget.dataset,
+            onOpenChart: (context, song, chart, musicId) =>
+                Navigator.of(context).push(AppRoute(
+              builder: (_) => _ChartInfoScreen(
+                song: song,
+                initialChart: chart,
+                musicId: musicId,
+              ),
+            )),
+          ),
+        ),
       );
 
   void _openSettings() => Navigator.of(context).push(
@@ -1652,12 +1689,9 @@ class SongCardView extends StatelessWidget {
     final fallback =
         fonts.content == 'Official' ? const ['MPLUS1p'] : null;
     final minimum = height ?? (narrow ? 215.0 : 231.6875);
-    // 作者名不截断（11-02 定的规矩），但长名单会把卡片撑到接近整屏：
-    // 320@1.6 下 131 字符那首高 735dp，屏高才 844。按数据集分布只对长串
-    // 降一档字号 —— 1112 首歌的 artist 长度 p50=16、p95=55、max=131，
-    // 取 55 作阈值，95% 的卡片视觉完全不变。
-    final artistName = song.artist ?? '—';
-    final longArtist = artistName.length > 55;
+    final artistName = (song.artist ?? '').trim();
+    final genre = (song.genre ?? '').trim();
+    final hasLeadText = genre.isNotEmpty || song.isNew || reason != null;
     // 「LEVEL」标签宽度必须跟着字号长：原来 scale > 1.2 时固定 76dp，
     // 2.0 字号下 12px 变 24px，「LEVEL」放不进 76dp，被硬断成「LEVE / L」。
     // 46 × 字号 是量的实际宽度（1.6 → 73.6，2.0 → 92），下限 76 保持原样。
@@ -1736,18 +1770,23 @@ class SongCardView extends StatelessWidget {
                                                           CrossAxisAlignment
                                                               .start,
                                                       children: [
-                                                        Text(song.genre ?? '',
-                                                            style: TextStyle(
-                                                                color: Color(genreColors[song
-                                                                        .genreId] ??
-                                                                    AppPalette
-                                                                        .magenta
-                                                                        .toARGB32()),
-                                                                fontSize: 12,
-                                                                height: 1.4,
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .bold)),
+                                                        if (genre.isNotEmpty)
+                                                          Text(genre,
+                                                              maxLines: 1,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
+                                                              style: TextStyle(
+                                                                  color: Color(genreColors[song
+                                                                          .genreId] ??
+                                                                      AppPalette
+                                                                          .magenta
+                                                                          .toARGB32()),
+                                                                  fontSize: 12,
+                                                                  height: 1.4,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .bold)),
                                                         if (song.isNew)
                                                           Text('NEW',
                                                               style: TextStyle(
@@ -1756,6 +1795,10 @@ class SongCardView extends StatelessWidget {
                                                                   fontSize: 9)),
                                                         if (reason != null)
                                                           Text(reason!,
+                                                              maxLines: 1,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
                                                               style: TextStyle(
                                                                   color: context
                                                                       .cardMuted,
@@ -1763,15 +1806,21 @@ class SongCardView extends StatelessWidget {
                                                                       10)),
                                                         Padding(
                                                             padding:
-                                                                const EdgeInsets
-                                                                    .only(
-                                                                    top: 4,
+                                                                EdgeInsets.only(
+                                                                    top:
+                                                                        hasLeadText
+                                                                            ? 4
+                                                                            : 0,
                                                                     bottom: 6),
                                                             child: WordSafeText(
                                                                 song.title,
                                                                 // 2.0 字号 + 320 宽下「GO!GO!」比文字列
                                                                 // 还宽，原来被硬断成「GO!G / O!」。
                                                                 minScale: .72,
+                                                                maxLines: 2,
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .ellipsis,
                                                                 maxWidth:
                                                                     textWidth,
                                                                 style: TextStyle(
@@ -1791,27 +1840,19 @@ class SongCardView extends StatelessWidget {
                                                                     fontWeight:
                                                                         FontWeight
                                                                             .bold))),
-                                                        WordSafeText(
-                                                            'ARTIST: $artistName',
-                                                            // 长串同样不能拦腰断：`7EVENDAYS⇔HOLIDAYS`
-                                                            // 18 个字符，320@2.0 实测断成
-                                                            // 「HOLIDA / YS」。作者名是次要信息，
-                                                            // 下限放到 .62 也还看得清。
-                                                            minScale: .62,
-                                                            maxWidth: textWidth,
+                                                        Text(
+                                                            'ARTIST: ${artistName.isEmpty ? '—' : artistName}',
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
                                                             style: TextStyle(
                                                                 fontFamily: fonts
                                                                     .content,
                                                                 fontFamilyFallback:
                                                                     fallback,
-                                                                fontSize:
-                                                                    longArtist
-                                                                        ? 11.5
-                                                                        : 13,
-                                                                height:
-                                                                    longArtist
-                                                                        ? 1.35
-                                                                        : 1.5,
+                                                                fontSize: 13,
+                                                                height: 1.5,
                                                                 color: context
                                                                     .cardMuted,
                                                                 fontWeight: context
@@ -2139,25 +2180,8 @@ class DetailScreen extends StatelessWidget {
   final Song song;
 
   @override
-  Widget build(BuildContext context) => GlassPage(
-        child: _DetailBody(song: song),
-        // 返回钮：与主页底栏同一颗 [GlassCircleButton]（同尺寸 52dp、同描边、
-        // 同表面色、同 22dp 图标）。2026-11-29 用户要求「详情页的取消也改为主页
-        // 一样的玻璃样式，注意大小材质效果的一致性」。
-        overlay: (context, backdrop) => Positioned(
-          top: 15,
-          left: 12,
-          child: SafeArea(
-            child: GlassCircleButton(
-              key: const ValueKey('detail-back'),
-              icon: Icons.arrow_back,
-              label: '返回',
-              backdrop: backdrop,
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-          ),
-        ),
-      );
+  Widget build(BuildContext context) => BackSurface(
+      buttonKey: const ValueKey('detail-back'), child: _DetailBody(song: song));
 }
 
 class _DetailBody extends StatelessWidget {
@@ -2165,16 +2189,23 @@ class _DetailBody extends StatelessWidget {
   final Song song;
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder(
+      valueListenable: PlayerBindingStore.instance,
+      builder: (context, snapshot, _) => _build(
+        context,
+        (publicSongMusicId(song) ?? song.id).toString(),
+      ),
+    );
+  }
+
+  Widget _build(BuildContext context, String displayId) {
     final charts = song.playableCharts;
     final scale = MediaQuery.textScalerOf(context).scale(1);
-    final textScale = scale.clamp(1.0, 2.0);
-    final narrow = MediaQuery.sizeOf(context).width <= 350;
-    // 但大字号下横排会把文字区挤到只剩百来 dp，「GO!GO!ラブリズム♥」被切成
-    // 「GO! G / O! ラブリ / ズム」，比改动前更碎。这类字号改用上下堆叠：
-    // 封面在上（可以真正放大），曲名在下占满整行宽度。
-    final stackedHeader = textScale > 1.3;
-    // 沿用主页的窄屏与字号规则，详情封面放大 20%。
-    final jacketSize = (narrow ? (scale >= 1.8 ? 64.0 : 88.0) : 104.0) * 1.2;
+    final width = MediaQuery.sizeOf(context).width;
+    final narrow = width <= 350;
+    final stackedHeader = scale > 1.3 || width < 340;
+    final jacketSize = stackedHeader ? 112.0 : (narrow ? 100.0 : 120.0);
+    const detailColumnGap = 14.0;
     // 「对战角色」「标记」都是拼出来的值，界面显示与长按复制必须逐字一致 ——
     // 两处各拼一遍迟早走样，先算好再共用。
     final enemyText = [
@@ -2199,40 +2230,131 @@ class _DetailBody extends StatelessWidget {
               // 由外层 SafeArea 负责，这里只留一点收尾留白。
               padding: const EdgeInsets.fromLTRB(16, 74, 16, 18),
               children: [
-                if (stackedHeader)
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _jacket(context, jacketSize),
-                      const SizedBox(height: 12),
-                      _titleBlock(context, fitTitle: true),
-                    ],
-                  )
-                else
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _jacket(context, jacketSize),
-                      const SizedBox(width: 12),
-                      Expanded(child: _titleBlock(context)),
-                    ],
-                  ),
-                const SizedBox(height: 16),
-                // 每一行各复制各的：长按「版本」只拿版本号，长按「BPM」只拿数字。
                 Chamfer(
                   fill: AppPalette.card,
                   padding: const EdgeInsets.all(14),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      AppInfoRow('版本', song.releaseTag ?? '—',
-                          onLongPress: _copyCallback(song.releaseTag, '版本')),
-                      AppInfoRow('ID', song.id,
-                          onLongPress: _copyCallback(song.id, 'ID')),
-                      AppInfoRow('BPM', song.bpm?.toString() ?? '—',
-                          onLongPress:
-                              _copyCallback(song.bpm?.toString(), 'BPM')),
-                      AppInfoRow('分类', song.genre ?? '—',
-                          onLongPress: _copyCallback(song.genre, '分类')),
+                      _SongDetailHeader(
+                        song: song,
+                        stacked: stackedHeader,
+                        jacketSize: jacketSize,
+                      ),
+                      const SizedBox(height: 12),
+                      Divider(height: 1, color: context.outline),
+                      const SizedBox(height: 10),
+                      // 左侧版本；右侧上排为 BPM / ID，下排分类横跨两列。
+                      // 大字号或窄屏时仍退回版本横幅 + 单列信息行。
+                      LayoutBuilder(builder: (context, constraints) {
+                        final twoColumns =
+                            !stackedHeader && constraints.maxWidth >= 260;
+                        final releaseLogo = releaseLogoAsset(song.releaseTag);
+                        Widget infoField(String label, String? value) {
+                          if (!twoColumns) {
+                            return AppInfoRow(label, value ?? '—',
+                                onLongPress: _copyCallback(value, label));
+                          }
+                          return _summaryField(context, label, value);
+                        }
+
+                        // bright MEMORY Act 图自带 Act 编号，不再重复显示版本
+                        // 小字（长按整块仍复制完整版本号）。未知标签没有
+                        // logo 时退回文字字段，不显示空图。
+                        final coversAct = stackedReleaseTags
+                            .contains(song.releaseTag?.trim());
+                        Widget versionBlock() {
+                          if (releaseLogo == null) {
+                            return infoField('版本', song.releaseTag);
+                          }
+                          return _copyable(
+                            song.releaseTag,
+                            '版本',
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('版本',
+                                    style: TextStyle(
+                                        color: context.cardMuted,
+                                        fontSize: 12)),
+                                const SizedBox(height: 4),
+                                SizedBox(
+                                  width: double.infinity,
+                                  height:
+                                      releaseLogoBaseHeight(song.releaseTag) *
+                                          scale.clamp(1.0, 1.6),
+                                  child: Image.asset(
+                                    releaseLogo,
+                                    fit: BoxFit.contain,
+                                    alignment: Alignment.centerLeft,
+                                    filterQuality: FilterQuality.high,
+                                    // 语义只标「版本」，不重复播报版本文案。
+                                    semanticLabel: '版本 logo',
+                                    errorBuilder: (_, __, ___) => Text(
+                                      song.releaseTag ?? '—',
+                                      style: TextStyle(
+                                          color: context.cardInk, fontSize: 14),
+                                    ),
+                                  ),
+                                ),
+                                if (song.releaseTag != null && !coversAct)
+                                  Text(song.releaseTag!,
+                                      style: TextStyle(
+                                          color: context.cardMuted,
+                                          fontSize: 12)),
+                              ],
+                            ),
+                          );
+                        }
+
+                        if (!twoColumns) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (releaseLogo != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: versionBlock(),
+                                )
+                              else
+                                versionBlock(),
+                              infoField('ID', displayId),
+                              infoField('BPM', song.bpm?.toString()),
+                              infoField('分类', song.genre),
+                            ],
+                          );
+                        }
+
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // 与上方曲绘同宽，让右侧信息与曲名共用起边。
+                            SizedBox(width: jacketSize, child: versionBlock()),
+                            const SizedBox(width: detailColumnGap),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                          child: infoField(
+                                              'BPM', song.bpm?.toString())),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                          child: infoField('ID', displayId)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  infoField('分类', song.genre),
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                      }),
                     ],
                   ),
                 ),
@@ -2244,18 +2366,14 @@ class _DetailBody extends StatelessWidget {
                     _ChartDetail(
                       chart: chart,
                       label: song.displayLevel(chart),
-                      onView: chart.chartLink == null
-                          ? null
-                          : () => Navigator.of(context).push(
-                                AppRoute(
-                                    builder: (_) => ChartViewScreen(
-                                          title: song.title,
-                                          layers:
-                                              chartLayersFor(chart.chartLink),
-                                          label: difficultyNames[
-                                              chart.difficulty.clamp(0, 4)],
-                                        )),
-                              ),
+                      onView: () => Navigator.of(context).push(
+                        AppRoute(
+                          builder: (_) => _ChartInfoScreen(
+                            song: song,
+                            initialChart: chart,
+                          ),
+                        ),
+                      ),
                     ),
                 if (song.aliases.isNotEmpty) ...[
                   const _Section(title: 'ALIASES', name: '别名'),
@@ -2346,89 +2464,210 @@ class _DetailBody extends StatelessWidget {
     );
   }
 
-  /// 曲名 / 读音 / 作者三行：横排时挤在封面右侧，大字号堆叠时占满整行。
-  ///
-  /// 三行各自可长按，各复制各的：压曲名拿曲名，压读音拿读音，压作者拿作者。
-  /// 不再「整块复制整首歌」—— 想只要一个曲名的人不该在剪贴板里收到一屏信息。
-  ///
-  /// `fitTitle` 用于堆叠布局：曲名占满整行后仍可能差几个像素放不下，
-  /// 「GO!GO!ラブリズム♥」会把结尾的 ♥ 挤到单独一行（实测 390@1.6 就是这样）。
+  Widget _summaryField(BuildContext context, String label, String? value) {
+    return _copyable(
+      value,
+      label,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(label, style: TextStyle(color: context.cardMuted, fontSize: 12)),
+          const SizedBox(height: 2),
+          Text(value ?? '—',
+              style: TextStyle(color: context.cardInk, fontSize: 15)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Shared song artwork, title, reading and artist header.
+class _SongDetailHeader extends StatelessWidget {
+  const _SongDetailHeader(
+      {required this.song, required this.stacked, required this.jacketSize});
+
+  final Song song;
+  final bool stacked;
+  final double jacketSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final jacket = _jacket(context, jacketSize);
+    if (stacked) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        jacket,
+        const SizedBox(height: 12),
+        _titleBlock(context, fitTitle: true),
+      ]);
+    }
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      jacket,
+      const SizedBox(width: 14),
+      Expanded(child: _titleBlock(context, maxHeight: jacketSize)),
+    ]);
+  }
+
   /// 单行 + scaleDown 比让装饰符号掉行好，也避免在拉丁词中间断成「GO! G / O!」。
-  Widget _titleBlock(BuildContext context, {bool fitTitle = false}) {
+  ///
+  /// [maxHeight] 用于横排（与曲绘并排）：右列整体高度不超过曲绘高度。
+  /// 先按实际样式量出曲名与读音占掉的高度，剩下的才给作者；作者按实际行高
+  /// 算出能放几行，超出用省略号收尾（数据集里最长作者名 131 字符，不封顶
+  /// 会把右列拉到比曲绘高一倍）。
+  Widget _titleBlock(BuildContext context,
+      {bool fitTitle = false, double? maxHeight}) {
     final fonts = FontRoles.of(context);
     final titleStyle = TextStyle(
       fontFamily: fonts.content,
-      fontSize: 19,
-      color: context.isDark ? context.ink : context.cardInk,
+      fontSize: 20,
+      height: 1.25,
+      color: context.cardInk,
       fontWeight: FontWeight.bold,
     );
     final artist = (song.artist ?? '').trim();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _copyable(
-          song.title,
-          '曲名',
-          fitTitle
-              ? LayoutBuilder(builder: (context, constraints) {
-                  final painter = TextPainter(
-                    text: TextSpan(text: song.title, style: titleStyle),
-                    textDirection: TextDirection.ltr,
-                    maxLines: 1,
-                    textScaler: MediaQuery.textScalerOf(context),
-                  )..layout();
-                  final ratio = painter.width <= 0
-                      ? 1.0
-                      : constraints.maxWidth / painter.width;
-                  painter.dispose();
-                  // 缩一点点就能放下 → 单行缩放，避免 ♥ 之类被挤到第二行。
-                  // 但需要缩到 70% 以下说明曲名太长（数据集里最长 52 字符），
-                  // 硬缩会让标题比正文还小，标题层级倒挂；这种情况宁可排两行。
-                  if (ratio >= .7) {
-                    return FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Text(song.title, style: titleStyle),
-                    );
-                  }
-                  // 缩太多就放弃单行，改为完整换行 —— 曲名同样不 ellipsis。
-                  return WordSafeText(
-                    song.title,
-                    style: titleStyle,
-                    maxWidth: constraints.maxWidth,
-                  );
-                })
-              : WordSafeText(song.title, style: titleStyle),
-        ),
-        if (song.titleKana != null)
-          _copyable(
-            song.titleKana,
-            '读音',
-            Text(
-              song.titleKana!,
-              style: TextStyle(
-                color: context.isDark ? context.inkMuted : context.cardMuted,
-                fontFamily: fonts.content,
-              ),
-            ),
-          ),
-        // 作者名一律完整显示，不截断 —— 和列表卡片同一规矩（11-02 定）。
-        // 数据集里最长一条 131 字符（曲：…／歌：…[CV：…]），320@1.6 会占掉
-        // 大半屏、把谱面区挤出首屏；这是完整换来的代价，已确认接受。
-        // 空串仍不渲染，省掉一个空行。
-        if (artist.isNotEmpty)
-          _copyable(
-            artist,
-            '作者',
-            WordSafeText(
-              artist,
-              minScale: .62,
-              style: TextStyle(
-                  color: context.isDark ? context.inkFaint : context.cardFaint),
-            ),
-          ),
-      ],
+    final kana = (song.titleKana ?? '').trim();
+    final title = _copyable(
+      song.title,
+      '曲名',
+      fitTitle
+          ? LayoutBuilder(builder: (context, constraints) {
+              final painter = TextPainter(
+                text: TextSpan(text: song.title, style: titleStyle),
+                textDirection: TextDirection.ltr,
+                maxLines: 1,
+                textScaler: MediaQuery.textScalerOf(context),
+              )..layout();
+              final ratio = painter.width <= 0
+                  ? 1.0
+                  : constraints.maxWidth / painter.width;
+              painter.dispose();
+              // 缩一点点就能放下 → 单行缩放，避免 ♥ 之类被挤到第二行。
+              // 但需要缩到 70% 以下说明曲名太长（数据集里最长 52 字符），
+              // 硬缩会让标题比正文还小，标题层级倒挂；这种情况宁可排两行。
+              if (ratio >= .7) {
+                return FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(song.title, style: titleStyle),
+                );
+              }
+              // 缩太多就放弃单行，改为完整换行 —— 曲名同样不 ellipsis。
+              return WordSafeText(
+                song.title,
+                style: titleStyle,
+                maxWidth: constraints.maxWidth,
+              );
+            })
+          : WordSafeText(song.title, style: titleStyle),
     );
+
+    Widget build({int? artistLines}) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            title,
+            if (kana.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              _copyable(
+                song.titleKana,
+                '读音',
+                Text(
+                  song.titleKana!,
+                  style: TextStyle(
+                    color: context.cardMuted,
+                    fontFamily: fonts.content,
+                  ),
+                ),
+              ),
+            ],
+            // 列表可以省略，详情保留完整作者名以便阅读和复制；
+            // 横排封顶时按行数截断（ellipsis），堆叠布局仍完整显示。
+            if (artist.isNotEmpty) ...[
+              const SizedBox(height: 7),
+              if (artistLines == null)
+                _copyable(
+                  artist,
+                  '作者',
+                  WordSafeText(
+                    artist,
+                    minScale: .62,
+                    style: TextStyle(color: context.cardMuted),
+                  ),
+                )
+              else if (artistLines > 0)
+                _copyable(
+                  artist,
+                  '作者',
+                  WordSafeText(
+                    artist,
+                    minScale: .62,
+                    maxLines: artistLines,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: context.cardMuted),
+                  ),
+                ),
+            ],
+          ],
+        );
+
+    if (maxHeight == null) return build();
+
+    return LayoutBuilder(builder: (context, constraints) {
+      final width = constraints.maxWidth;
+      final scaler = MediaQuery.textScalerOf(context);
+      final base = DefaultTextStyle.of(context).style;
+      double measured(String text, TextStyle style) {
+        if (text.isEmpty || width <= 0) return 0;
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: style),
+          textDirection: TextDirection.ltr,
+          textScaler: scaler,
+        )..layout(maxWidth: width);
+        final height = painter.height;
+        painter.dispose();
+        return height;
+      }
+
+      // 曲名走 WordSafeText：可能为了不断开长词按比例缩字号，量高时照同样的
+      // 字号比例来，否则行数/行高对不上。
+      final unitScale =
+          widestUnitScale(song.title, titleStyle, scaler, width, .72);
+      final titleTextStyle = base.merge(titleStyle);
+      var used = measured(
+        song.title,
+        unitScale >= 1
+            ? titleTextStyle
+            : titleTextStyle.copyWith(
+                fontSize: (titleStyle.fontSize ?? 14) * unitScale),
+      );
+      if (kana.isNotEmpty) {
+        used += 5 +
+            measured(
+              kana,
+              base.merge(TextStyle(
+                  color: context.cardMuted, fontFamily: fonts.content)),
+            );
+      }
+      var artistLines = 0;
+      if (artist.isNotEmpty) {
+        final available = maxHeight - used - 7;
+        if (available > 0) {
+          final style = base.merge(TextStyle(color: context.cardMuted));
+          final painter = TextPainter(
+            text: TextSpan(text: artist, style: style),
+            textDirection: TextDirection.ltr,
+            textScaler: scaler,
+          )..layout(maxWidth: width);
+          var consumed = 0.0;
+          for (final line in painter.computeLineMetrics()) {
+            // 行高取整/亚像素误差留 0.5dp 余量，宁可少一行也不让末行探出曲绘底边。
+            if (consumed + line.height > available + .5) break;
+            consumed += line.height;
+            artistLines++;
+          }
+          painter.dispose();
+        }
+      }
+      return build(artistLines: artistLines);
+    });
   }
 
   /// 曲绘：点一下全屏查看。没有曲绘（残缺条目）时不响应点击。
@@ -2443,15 +2682,17 @@ class _DetailBody extends StatelessWidget {
         // dark: true —— 这页是黑底，浅色主题下那颗胶囊得按深色画，
         // 否则黑字压在纯黑上看不见。
         AppRoute(
-            builder: (_) =>
-                GlassPage(dark: true, child: _JacketViewer(artwork: artwork))),
+            builder: (_) => BackSurface(
+                dark: true,
+                buttonKey: const ValueKey('jacket-back'),
+                child: _JacketViewer(artwork: artwork))),
       ),
       child: image,
     );
   }
 }
 
-/// 曲绘的全屏查看页：黑底、可双指放大，点任意处或右上角关闭，右上角可保存。
+/// 曲绘的全屏查看页：黑底、可双指放大，点任意处或左上角返回，右上角可保存。
 ///
 /// 复用 `_Jacket` 而不是自己再写一份 `CachedNetworkImage` —— 换线路重试、
 /// 缓存键、按尺寸解码那套逻辑都在里面，重复一遍必然走样。
@@ -2528,7 +2769,7 @@ class _JacketViewerState extends State<_JacketViewer> {
           Positioned.fill(
             child: GestureDetector(
               // 曲绘是方形的，让它在屏幕上尽可能大，但留出一点边距。
-              onTap: () => Navigator.pop(context),
+              onTap: () => BackSurface.pop(context),
               child: SafeArea(
                 child: InteractiveViewer(
                   minScale: 1,
@@ -2560,12 +2801,6 @@ class _JacketViewerState extends State<_JacketViewer> {
                   busy: _saving,
                   onTap: _save,
                 ),
-                const SizedBox(width: 8),
-                _ViewerButton(
-                  semantics: '关闭',
-                  icon: Icons.close,
-                  onTap: () => Navigator.pop(context),
-                ),
               ]),
             ),
           ),
@@ -2575,7 +2810,7 @@ class _JacketViewerState extends State<_JacketViewer> {
   }
 }
 
-/// 全屏页右上角的圆形钮（关闭 / 保存）。半透明黑底，压在曲绘上仍看得清。
+/// 全屏页右上角的圆形钮（保存）。半透明黑底，压在曲绘上仍看得清。
 class _ViewerButton extends StatelessWidget {
   const _ViewerButton({
     required this.semantics,
@@ -2621,12 +2856,15 @@ class _ViewerButton extends StatelessWidget {
 }
 
 class _ChartDetail extends StatelessWidget {
-  const _ChartDetail({required this.chart, required this.label, this.onView});
+  const _ChartDetail({
+    required this.chart,
+    required this.label,
+    required this.onView,
+  });
   final Chart chart;
   final String label;
-  final VoidCallback? onView;
+  final VoidCallback onView;
 
-  /// 物量 / 铃铛，两处（界面行与复制文本）共用同一份，避免显示与复制不一致。
   List<String> get _counts => [
         if (chart.noteCount != null) '物量 ${chart.noteCount}',
         if (chart.bells != null) '铃铛 ${chart.bells}',
@@ -2647,97 +2885,476 @@ class _ChartDetail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final difficulty = chart.difficulty.clamp(0, 4);
+    final name = difficultyNames[difficulty];
     final designer = (chart.designer ?? '').trim();
-    final counts = _counts;
-    final name = difficultyNames[chart.difficulty.clamp(0, 4)];
-    final textScale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0);
-    final attributeStyle = TextStyle(
-      color: context.cardMuted,
-      fontSize: AppTokens.captionFontSize,
-      height: 1.7,
-    );
-    return AppLongPress(
-      onLongPress: () => _copyToClipboard(
-          _clipText, '${difficultyNames[chart.difficulty.clamp(0, 4)]} 谱面'),
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Chamfer(
-          fill: AppPalette.card,
-          padding: const EdgeInsets.all(12),
-          child: Row(
+    final numeric = FontRoles.of(context).numeric;
+    final details = Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
             children: [
               Container(
-                width: 5,
-                height: 42,
-                color: difficultyTones[chart.difficulty.clamp(0, 4)],
-              ),
+                  width: 5, height: 30, color: difficultyTones[difficulty]),
               const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      style: TextStyle(
-                        color: context.cardInk,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    if (designer.isNotEmpty)
-                      SizedBox(
-                        width: double.infinity,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            '谱师 $designer',
-                            maxLines: 1,
-                            softWrap: false,
-                            style: attributeStyle,
-                          ),
-                        ),
-                      ),
-                    if (counts.isNotEmpty)
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 2,
-                        children: [
-                          for (final count in counts)
-                            WordSafeText(count, style: attributeStyle),
-                        ],
-                      ),
-                    if (designer.isEmpty && counts.isEmpty)
-                      Text('暂无谱面信息', style: attributeStyle),
-                    if (onView != null)
-                      TextButton.icon(
-                        onPressed: onView,
-                        icon: const Icon(Icons.grid_on_rounded, size: 18),
-                        label: const Text('查看谱面'),
-                      ),
-                  ],
-                ),
+                flex: 2,
+                child: WordSafeText(name,
+                    style: TextStyle(
+                      color: context.cardInk,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    )),
               ),
               const SizedBox(width: 8),
-              // 等级文字宽度随内容变（「3」与「11.8」差 28dp），会把左侧副信息的
-              // 可用宽度也带着变，于是四张卡片的换行位置各不相同 —— 320 宽截图里
-              // BASIC/ADVANCED 一行放得下、EXPERT 的「物量 685」却被 8+ 挤断。
-              // 固定一列宽度（随字号缩放），四张卡片的文字区就对齐了。
-              SizedBox(
-                width: 46 * textScale,
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(label,
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        color: context.cardInk,
+                        fontFamily: numeric,
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      )),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(Icons.chevron_right, size: 20, color: context.cardMuted),
+            ],
+          ),
+          if (designer.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 15, top: 2),
+              child: Text(
+                '谱师 $designer',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: context.cardMuted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.normal,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Chamfer(
+        fill: AppPalette.card,
+        padding: EdgeInsets.zero,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onView,
+            child: AppLongPress(
+              onLongPress: () => _copyToClipboard(_clipText, '$name 谱面'),
+              child: details,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChartInfoScreen extends StatefulWidget {
+  const _ChartInfoScreen({
+    required this.song,
+    required this.initialChart,
+    this.musicId,
+  });
+
+  final Song song;
+  final Chart initialChart;
+  final int? musicId;
+
+  @override
+  State<_ChartInfoScreen> createState() => _ChartInfoScreenState();
+}
+
+class _ChartInfoScreenState extends State<_ChartInfoScreen> {
+  final _store = PlayerBindingStore.instance;
+  late final Future<bool> _loaded;
+  late final List<Chart> _charts;
+  late final PageController _pages;
+  late int _index;
+  int? _pagerPointer;
+  int? _pressedPage;
+
+  @override
+  void initState() {
+    super.initState();
+    _charts = widget.song.playableCharts;
+    _index = _charts
+        .indexWhere((c) => c.difficulty == widget.initialChart.difficulty);
+    if (_index < 0) _index = 0;
+    _pages = PageController(initialPage: _index);
+    _loaded = _store.load().then((_) => true, onError: (Object _) => false);
+  }
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AppPage(
+      title: '谱面详情',
+      background: context.isDark
+          ? const MusicBackdrop()
+          : const OfficialBackground(child: SizedBox.expand()),
+      overlay: _charts.length == 1
+          ? null
+          : (context, backdrop) => Positioned(
+                left: 0,
+                right: 0,
+                bottom: MediaQuery.paddingOf(context).bottom + _pagerGap,
+                child: Center(
+                  child: Builder(
+                      builder: (context) => _buildPager(context, backdrop)),
+                ),
+              ),
+      // 不预留底部条带：内容一直铺到底，圆点按键直接浮在内容上方（GlassPage
+      // 的捕获层在下面，玻璃能折到卡片）。滚动余量交给列表末尾的 padding。
+      child: PageView.builder(
+        controller: _pages,
+        itemCount: _charts.length,
+        onPageChanged: (index) => setState(() => _index = index),
+        itemBuilder: (context, index) => _buildChart(context, _charts[index]),
+      ),
+    );
+  }
+
+  void _selectChart(BuildContext context, int index) {
+    if (index == _index) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pages.jumpToPage(index);
+    } else {
+      _pages.animateToPage(
+        index,
+        duration: Motion.slide,
+        curve: Motion.easeOut,
+      );
+    }
+  }
+
+  /// 底部切换圆点：高 23dp、距内容底 18.5dp，直接悬浮在页面内容上方。
+  static const double _pagerHeight = 23;
+  static const double _pagerGap = 18.5;
+
+  /// 多难度时列表末尾留白：圆点顶在 41.5dp，再加 34.5dp 收尾间距，与原先
+  /// 「底部留 52 + 列表尾距 24」的滚到底位置一致，最后一张卡不会被圆点挡住。
+  static const double _pagerListInset = _pagerGap + _pagerHeight + 34.5;
+
+  /// 难度圆点胶囊按键（与主页底栏同款液态玻璃），浮在内容上方，底部不另设栏。
+  Widget _buildPager(BuildContext context, Backdrop backdrop) {
+    const height = _pagerHeight;
+    const inset = 10.0;
+    const step = 13.0;
+    final ink = LiquidGlassTheme.of(context).accent;
+    final glow = Theme.of(context).brightness == Brightness.dark
+        ? ink.withValues(alpha: .75)
+        : const Color(0x99FFFFFF);
+    return LiquidButton(
+      key: const ValueKey('chart-pager-pill'),
+      backdrop: backdrop,
+      surfaceColor: LiquidGlassTheme.of(context).container,
+      highlight: barRim,
+      isInteractive: !MediaQuery.disableAnimationsOf(context),
+      height: height,
+      padding: EdgeInsets.zero,
+      onPressed: () => _selectChart(
+        context,
+        _pressedPage ?? (_index + 1) % _charts.length,
+      ),
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        // Track the dot without competing with LiquidButton's press gesture.
+        onPointerDown: (event) {
+          if (_pagerPointer != null) return;
+          _pagerPointer = event.pointer;
+          _pressedPage = ((event.localPosition.dx - inset) / step)
+              .floor()
+              .clamp(0, _charts.length - 1);
+        },
+        onPointerUp: (event) {
+          // The button dispatches its tap during the same pointer event.
+          scheduleMicrotask(() => _clearPagerPointer(event.pointer));
+        },
+        onPointerCancel: (event) => _clearPagerPointer(event.pointer),
+        child: SizedBox(
+          height: height,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: inset),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < _charts.length; i++)
+                  Semantics(
+                    key: ValueKey('chart-page-$i'),
+                    button: true,
+                    selected: i == _index,
+                    label: difficultyNames[_charts[i].difficulty.clamp(0, 4)],
+                    onTap: () => _selectChart(context, i),
+                    child: SizedBox(
+                      width: step,
+                      child: Center(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color:
+                                i == _index ? ink : ink.withValues(alpha: .35),
+                            shape: BoxShape.circle,
+                            boxShadow: i == _index
+                                ? [
+                                    BoxShadow(
+                                        color: glow,
+                                        blurRadius: 4,
+                                        spreadRadius: 1)
+                                  ]
+                                : null,
+                          ),
+                          child: const SizedBox.square(dimension: 6),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _clearPagerPointer(int pointer) {
+    if (_pagerPointer != pointer) return;
+    _pagerPointer = null;
+    _pressedPage = null;
+  }
+
+  Widget _buildChart(BuildContext context, Chart chart) {
+    final level = widget.song.displayLevel(chart);
+    final songTitle = widget.song.title;
+    final difficulty = chart.difficulty.clamp(0, 4);
+    final name = difficultyNames[difficulty];
+    final designer = chart.designer?.trim() ?? '';
+    final layers = chartLayersFor(chart.chartLink);
+    final difficultyLabel = Row(
+      children: [
+        Container(width: 5, height: 30, color: difficultyTones[difficulty]),
+        const SizedBox(width: 10),
+        Expanded(
+          child: WordSafeText(
+            name,
+            style: TextStyle(
+              color: context.cardInk,
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+      ],
+    );
+    final difficultyHeader = Row(children: [
+      Expanded(child: difficultyLabel),
+      const SizedBox(width: 12),
+      Text(level,
+          style: TextStyle(
+            color: context.cardInk,
+            fontFamily: FontRoles.of(context).numeric,
+            fontSize: 20,
+            fontWeight: FontWeight.bold,
+          )),
+    ]);
+    final width = MediaQuery.sizeOf(context).width;
+    final stacked =
+        width < 340 || MediaQuery.textScalerOf(context).scale(1) > 1.3;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 600),
+        child: ListView(
+          key: PageStorageKey('chart-${chart.difficulty}'),
+          primary: false,
+          padding: EdgeInsets.fromLTRB(
+              14, 0, 14, _charts.length > 1 ? _pagerListInset : 24),
+          children: [
+            Chamfer(
+              circuitAlignment:
+                  context.isDark ? Alignment.topLeft : Alignment.centerLeft,
+              padding: const EdgeInsets.all(14),
+              child: _SongDetailHeader(
+                song: widget.song,
+                stacked: stacked,
+                jacketSize: stacked ? 112 : (width <= 350 ? 100 : 120),
+              ),
+            ),
+            const SizedBox(height: 12),
+            FutureBuilder<bool>(
+              future: _loaded,
+              builder: (context, load) => ValueListenableBuilder(
+                valueListenable: _store,
+                builder: (context, snapshot, _) => _ChartScoreCard(
+                  header: difficultyHeader,
+                  result: chartPerformanceFor(
+                    snapshot,
+                    widget.musicId ?? publicSongMusicId(widget.song),
+                    chart.difficulty,
+                  ),
+                  unreadable: load.data == false,
+                ),
+              ),
+            ),
+            if (layers != null) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.grid_on_rounded),
+                label: const Text('打开谱面图'),
+                onPressed: () => Navigator.of(context).push(AppRoute(
+                  builder: (_) => ChartViewScreen(
+                    title: songTitle,
+                    layers: layers,
+                    label: name,
+                  ),
+                )),
+              ),
+            ],
+            const _Section(title: 'CHART DATA', name: '谱面数据'),
+            Chamfer(
+              circuitAlignment:
+                  context.isDark ? Alignment.topLeft : Alignment.centerLeft,
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
+              child: Column(children: [
+                AppInfoRow('物量', chart.noteCount?.toString() ?? '—'),
+                AppInfoRow('铃铛', chart.bells?.toString() ?? '—'),
+                AppInfoRow('谱师', designer.isEmpty ? '—' : designer),
+              ]),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ChartScoreCard extends StatelessWidget {
+  const _ChartScoreCard({
+    required this.header,
+    required this.result,
+    required this.unreadable,
+  });
+
+  final Widget header;
+  final ChartPerformance? result;
+  final bool unreadable;
+
+  Widget _badge(String name) => Image.asset(
+        chartBadgeAsset(name),
+        width: 40,
+        height: 40,
+        semanticLabel: name,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final data = result;
+    final score = data?.score;
+    final stars = data?.stars;
+    final lamps = data?.lamps ?? const <String>[];
+    final hasPlatinum = data?.platinum != null || stars != null;
+    final caption = TextStyle(
+      color: context.cardMuted,
+      fontSize: AppTokens.captionFontSize,
+    );
+    return Chamfer(
+      circuitAlignment:
+          context.isDark ? Alignment.topLeft : Alignment.centerLeft,
+      padding: const EdgeInsets.all(AppTokens.pagePadding),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          header,
+          if (unreadable && data == null) ...[
+            const SizedBox(height: 6),
+            Text('无法读取本地成绩', style: caption),
+          ],
+          if (data != null) const SizedBox(height: 6),
+          if (score != null) ...[
+            Row(children: [
+              Expanded(
+                  child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: AlignmentDirectional.centerStart,
                 child: Text(
-                  label,
-                  textAlign: TextAlign.right,
+                  '$score',
+                  semanticsLabel: '最高技术分 $score',
+                  maxLines: 1,
                   style: TextStyle(
                     color: context.cardInk,
                     fontFamily: FontRoles.of(context).numeric,
-                    fontSize: 22,
+                    fontSize: 32,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
+              )),
+              const SizedBox(width: 8),
+              Image.asset(
+                chartRankAsset(rankOf(score)),
+                height: 34,
+                fit: BoxFit.contain,
+                excludeFromSemantics: true,
               ),
+            ]),
+            if (hasPlatinum || lamps.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Divider(height: 1, color: context.outline),
+              const SizedBox(height: 10),
             ],
-          ),
-        ),
+          ],
+          if (hasPlatinum)
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('白金分', style: caption),
+                if (data?.platinum case final platinum?)
+                  Text('$platinum',
+                      style: TextStyle(
+                        color: context.cardInk,
+                        fontFamily: FontRoles.of(context).numeric,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      )),
+                if (stars != null)
+                  Image.asset(
+                    '$chartAssetRoot/UI_CMN_Platinum_Star_$stars.png',
+                    width: 108,
+                    height: 24,
+                    semanticLabel: '白金 $stars 星',
+                  ),
+              ],
+            ),
+          if (lamps.isNotEmpty) ...[
+            if (hasPlatinum) const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final lamp in lamps) _badge(lamp),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }

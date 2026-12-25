@@ -338,7 +338,8 @@ class LiquidGlassBar extends StatefulWidget {
   /// 图标 = 55 × 28/64 = 24.06dp      字号 = 55 × 12/64 = 10.3sp
   /// 第一格图标下移 = 55 × 0.117 = 6.4dp
   /// ```
-  static double heightOf(BuildContext context) => 55.0;
+  static const diameter = 55.0;
+  static double heightOf(BuildContext context) => diameter;
 
   /// 按钮圆角 = 自身高度的 50% ⇒ 正圆。玻璃的 `Capsule` 就是按高/2 取圆角，
   /// 所以这条自动满足，不需要单独传。

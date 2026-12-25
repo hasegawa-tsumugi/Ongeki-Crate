@@ -14,7 +14,7 @@ int ratingArtIndex(double value) {
   return 0;
 }
 
-/// 公开版使用原创几何字形。
+/// Original sprites; no tint, replacement font or separate background.
 class RatingArt extends StatelessWidget {
   const RatingArt({super.key, required this.text, required this.height});
   final String text;

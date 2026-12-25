@@ -12,6 +12,15 @@ abstract final class Motion {
   static const easeOut = Cubic(.2, .8, .25, 1);
 
   /// 按压反馈。100–160ms 是手感区间，取中段 120ms。
+  static const slide = Duration(milliseconds: 240);
+  static AnimationStyle modalStyle(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : const AnimationStyle(
+              duration: slide,
+              reverseDuration: expand,
+              curve: easeOut,
+              reverseCurve: Cubic(.75, 0, .8, .2));
   static const press = Duration(milliseconds: 120);
 
   /// 选中态换色：比按压稍慢一档，让「状态变了」被看见。
@@ -59,20 +68,24 @@ class _PressScaleState extends State<PressScale> {
 
   bool _down = false;
   Offset? _origin;
+  int? _pointer;
 
   void _start(PointerDownEvent event) {
-    if (!widget.enabled) return;
+    if (!widget.enabled || _down) return;
+    _pointer = event.pointer;
     _origin = event.position;
     setState(() => _down = true);
   }
 
   void _move(PointerMoveEvent event) {
     final origin = _origin;
-    if (!_down || origin == null) return;
+    if (event.pointer != _pointer || !_down || origin == null) return;
     if ((event.position - origin).distance > _slop) _release();
   }
 
-  void _release([PointerEvent? _]) {
+  void _release([PointerEvent? event]) {
+    if (event != null && event.pointer != _pointer) return;
+    _pointer = null;
     _origin = null;
     if (_down) setState(() => _down = false);
   }
@@ -84,7 +97,7 @@ class _PressScaleState extends State<PressScale> {
         onPointerUp: _release,
         onPointerCancel: _release,
         child: AnimatedScale(
-          scale: _down ? widget.scale : 1,
+          scale: widget.enabled && _down ? widget.scale : 1,
           duration: Motion.of(context, Motion.press),
           curve: Motion.easeOut,
           child: widget.child,

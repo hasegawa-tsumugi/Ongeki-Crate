@@ -1,4 +1,11 @@
-/// 公开版使用原创几何段位占位图。
+/// 官方 BATTLE POINT 段位旗。
+///
+/// 图不是自己画的：`assets/ongeki_rank/badge_XX.png` 由官方素材
+/// `UI_CMN_Signage_UserRank_BG_0X`（旗面）与 `UI_CMN_Signage_UserRank_Rank_XX`
+/// （段位名）按客户端 `ANM_SWH_UserBP_00` 的叠放关系离线合成，一张图对应一档。
+///
+/// 旗面上那行 `BATTLE POINT` 是素材自带的，数字由游戏运行时写进下面的空槽。
+/// 槽位一档一份记在 [bpBadgeNumberSlots] 里（见 `outputs/gen_badge_slots.py`）。
 library;
 
 import 'package:material_ui/material_ui.dart';

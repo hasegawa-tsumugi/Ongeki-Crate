@@ -206,8 +206,7 @@ class GekiChart {
   }
 
   /// 卡片上显示的那个千分值：白金分框看 ps，其余看 rate。
-  int? valueFor({required bool platinumFrame}) =>
-      platinumFrame ? ps : rate;
+  int? valueFor({required bool platinumFrame}) => platinumFrame ? ps : rate;
 }
 
 class FrameStat {
@@ -239,6 +238,7 @@ class GekiBest {
     this.shown,
     this.refresh = true,
     this.showPlatinum = true,
+    this.suppliedStats,
   });
 
   /// 数据来源标识：`aqua` / `munet` / `rin` / `official`。
@@ -256,24 +256,30 @@ class GekiBest {
 
   bool showPlatinum;
 
+  /// 站方已按自己的口径算好的各框合计（如 Otogame 的 N10 只取 3 首）；
+  /// 提供后不再按本地 50 格规则重算。
+  final Map<String, FrameStat>? suppliedStats;
+
+  bool get externallyRated => suppliedStats != null;
+
   List<GekiChart> new10 = [];
   List<GekiChart> best50 = [];
   List<GekiChart> plat50 = [];
   List<GekiChart> recent10 = [];
 
-  String get versionLabel =>
-      client == null ? (refresh ? 'Re:Fresh' : 'bright MEMORY') : versionName(client);
+  String get versionLabel => client == null
+      ? (refresh ? 'Re:Fresh' : 'bright MEMORY')
+      : versionName(client);
 
   /// 定数未知或 BONUS 的谱面 —— 它们没算进 rating，界面要提示。
-  List<GekiChart> get unknown =>
-      [new10, best50, plat50, recent10]
-          .expand((frame) => frame)
-          .where((chart) => !chart.known)
-          .toList();
+  List<GekiChart> get unknown => [new10, best50, plat50, recent10]
+      .expand((frame) => frame)
+      .where((chart) => !chart.known)
+      .toList();
 
   /// 按图上的规则自己算出来的档位 rating；旧版规则还没确认，返回 null。
   int? get calc {
-    if (!refresh) return null;
+    if (!refresh || externallyRated) return null;
     return refreshTotal(
       new10.where((c) => c.known).map((c) => c.rate ?? 0),
       best50.where((c) => c.known).map((c) => c.rate ?? 0),
@@ -290,6 +296,7 @@ class GekiBest {
   }
 
   Map<String, FrameStat> frameStats() {
+    if (suppliedStats case final supplied?) return supplied;
     FrameStat statOf(List<GekiChart> charts, bool platinum) {
       final values = charts
           .where((c) => c.known)

@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
+import '../theme.dart';
 import 'player_appearance.dart';
 import 'player_card.dart';
 
@@ -30,6 +31,8 @@ class _PlayerAppearanceEditorState extends State<PlayerAppearanceEditor> {
   }
 
   Future<void> _pick() async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
       _error = null;
@@ -50,6 +53,8 @@ class _PlayerAppearanceEditorState extends State<PlayerAppearanceEditor> {
   }
 
   Future<void> _save() async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
       _error = null;
@@ -62,15 +67,31 @@ class _PlayerAppearanceEditorState extends State<PlayerAppearanceEditor> {
           removeAvatar: _remove);
       if (mounted) Navigator.pop(context);
     } catch (_) {
-      if (mounted) setState(() => _error = '保存失败，请确认图片有效后重试。');
+      if (!mounted) return;
+      setState(
+          () => _error = widget.avatar ? '保存失败，请确认图片有效后重试。' : '称号保存失败，请重试。');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: Text(widget.avatar ? '编辑头像' : '编辑称号'),
+  Widget build(BuildContext context) => PopScope(
+      canPop: !_busy,
+      child: AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(widget.avatar ? '编辑头像' : '编辑称号'),
+          if (_busy) const LinearProgressIndicator(),
+          if (_error != null)
+            Semantics(
+                liveRegion: true,
+                child: Text(_error!,
+                    style: TextStyle(
+                        fontSize: 14,
+                        color: Theme.of(context).colorScheme.error))),
+        ]),
         content: SizedBox(
             width: 360,
             child: SingleChildScrollView(
@@ -119,25 +140,33 @@ class _PlayerAppearanceEditorState extends State<PlayerAppearanceEditor> {
                   for (var i = 0; i < playerTitleAssets.length; i++)
                     Padding(
                         padding: const EdgeInsets.only(bottom: 8),
-                        child: OutlinedButton(
-                          key: ValueKey('title-option-$i'),
-                          onPressed:
-                              _busy ? null : () => setState(() => _plate = i),
-                          child:
-                              Column(mainAxisSize: MainAxisSize.min, children: [
-                            Text('${_plate == i ? '✓ ' : ''}底板 ${i + 1}'),
-                            SizedBox(
-                                width: double.infinity,
-                                height: 30,
-                                child:
-                                    PlayerTitle(text: _title.text, plate: i)),
-                          ]),
-                        )),
+                        child: Semantics(
+                            selected: _plate == i,
+                            child: Chamfer(
+                                edge: _plate == i,
+                                padding: EdgeInsets.zero,
+                                fill: context.controlSurface,
+                                child: TextButton(
+                                  style: TextButton.styleFrom(
+                                      foregroundColor: context.cardInk,
+                                      padding: const EdgeInsets.all(8)),
+                                  key: ValueKey('title-option-$i'),
+                                  onPressed: _busy
+                                      ? null
+                                      : () => setState(() => _plate = i),
+                                  child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                            '${_plate == i ? '✓ ' : ''}底板 ${i + 1}'),
+                                        SizedBox(
+                                            width: double.infinity,
+                                            height: 30,
+                                            child: PlayerTitle(
+                                                text: _title.text, plate: i)),
+                                      ]),
+                                )))),
                 ],
-                if (_error != null)
-                  Text(_error!,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.error)),
               ],
             ))),
         actions: [
@@ -148,5 +177,5 @@ class _PlayerAppearanceEditorState extends State<PlayerAppearanceEditor> {
               onPressed: _busy ? null : _save,
               child: Text(_busy ? '处理中…' : '保存')),
         ],
-      );
+      ));
 }

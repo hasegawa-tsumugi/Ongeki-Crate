@@ -1,6 +1,6 @@
 {
   "meta": {
-    "source": "synthetic-public-beta3"
+    "source": "synthetic-public-0.3.0"
   },
   "songs": [
     {
@@ -41,7 +41,12 @@
           "levelValue": 11.6,
           "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "ONGEKI",
+      "character": "星野 示例",
+      "characterId": "1",
+      "dateAdded": "2022-03-03",
+      "isBonus": false
     },
     {
       "id": "preview-02",
@@ -81,7 +86,12 @@
           "levelValue": 11.7,
           "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "ONGEKI Plus",
+      "character": "宫下 样例",
+      "characterId": "2",
+      "dateAdded": "2022-09-15",
+      "isBonus": false
     },
     {
       "id": "preview-03",
@@ -120,8 +130,20 @@
           "levelDecimal": 8,
           "levelValue": 11.8,
           "enabled": true
+        },
+        {
+          "difficulty": 4,
+          "level": 13,
+          "levelDecimal": 2,
+          "levelValue": 13.2,
+          "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "SUMMER",
+      "character": "白石 练习",
+      "characterId": "3",
+      "dateAdded": "2023-03-16",
+      "isBonus": false
     },
     {
       "id": "preview-04",
@@ -161,7 +183,12 @@
           "levelValue": 11.9,
           "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "SUMMER Plus",
+      "character": "堀川 测试",
+      "characterId": "4",
+      "dateAdded": "2023-09-14",
+      "isBonus": false
     },
     {
       "id": "preview-05",
@@ -201,7 +228,12 @@
           "levelValue": 12.0,
           "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "RED",
+      "character": "星野 示例",
+      "characterId": "5",
+      "dateAdded": "2024-03-21",
+      "isBonus": false
     },
     {
       "id": "preview-06",
@@ -240,8 +272,20 @@
           "levelDecimal": 1,
           "levelValue": 12.1,
           "enabled": true
+        },
+        {
+          "difficulty": 4,
+          "level": 13,
+          "levelDecimal": 5,
+          "levelValue": 13.5,
+          "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "RED Plus",
+      "character": "宫下 样例",
+      "characterId": "6",
+      "dateAdded": "2024-09-12",
+      "isBonus": false
     },
     {
       "id": "preview-07",
@@ -281,7 +325,12 @@
           "levelValue": 12.2,
           "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "bright",
+      "character": "白石 练习",
+      "characterId": "7",
+      "dateAdded": "2025-03-20",
+      "isBonus": false
     },
     {
       "id": "preview-08",
@@ -321,7 +370,12 @@
           "levelValue": 12.3,
           "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "bright MEMORY Act.1",
+      "character": "堀川 测试",
+      "characterId": "8",
+      "dateAdded": "2025-09-18",
+      "isBonus": false
     },
     {
       "id": "preview-09",
@@ -360,8 +414,20 @@
           "levelDecimal": 4,
           "levelValue": 12.4,
           "enabled": true
+        },
+        {
+          "difficulty": 4,
+          "level": 13,
+          "levelDecimal": 8,
+          "levelValue": 13.8,
+          "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "bright MEMORY Act.2",
+      "character": "星野 示例",
+      "characterId": "1",
+      "dateAdded": "2025-12-18",
+      "isBonus": false
     },
     {
       "id": "preview-10",
@@ -401,7 +467,12 @@
           "levelValue": 12.5,
           "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "bright MEMORY Act.3",
+      "character": "宫下 样例",
+      "characterId": "2",
+      "dateAdded": "2026-03-19",
+      "isBonus": false
     },
     {
       "id": "preview-11",
@@ -441,7 +512,12 @@
           "levelValue": 12.6,
           "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "Re:Fresh",
+      "character": "白石 练习",
+      "characterId": "3",
+      "dateAdded": "2026-06-18",
+      "isBonus": false
     },
     {
       "id": "preview-12",
@@ -480,8 +556,20 @@
           "levelDecimal": 7,
           "levelValue": 12.7,
           "enabled": true
+        },
+        {
+          "difficulty": 4,
+          "level": 13,
+          "levelDecimal": 1,
+          "levelValue": 13.1,
+          "enabled": true
         }
-      ]
+      ],
+      "releaseTag": "Re:Fresh Act.2",
+      "character": "堀川 测试",
+      "characterId": "4",
+      "dateAdded": "2026-09-17",
+      "isBonus": false
     }
   ]
 }

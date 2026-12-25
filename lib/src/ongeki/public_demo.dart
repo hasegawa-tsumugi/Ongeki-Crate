@@ -27,9 +27,30 @@ Future<void> showPublicDemo(BuildContext context) async {
       hasLampData: true,
       rawProfile: {'battlePoint': 1800, 'newHighestRating': 12500},
       records: [
-        for (var i = 1; i <= 12; i++)
-          GekiRecord(musicId: 900000 + i, diff: 3, score: 992000 + i * 500,
-              bestScore: 992000 + i * 500, fc: i.isEven),
+        for (var i = 1; i <= 12; i++) ...[
+          GekiRecord(
+            musicId: 900000 + i,
+            diff: 3,
+            score: 985000 + i * 1400,
+            bestScore: 985000 + i * 1400,
+            platinum: 760 + i * 85,
+            stars: i % 7,
+            fc: i % 2 == 0,
+            ab: i % 4 == 0,
+            fb: i % 5 == 0,
+          ),
+          if (i.isEven)
+            GekiRecord(
+              musicId: 900000 + i,
+              diff: 2,
+              score: 965000 + i * 900,
+              bestScore: 965000 + i * 900,
+              platinum: 700 + i * 60,
+              stars: i % 5,
+              fc: i % 3 == 0,
+              ab: i % 6 == 0,
+            ),
+        ],
       ],
     ));
   } catch (_) {

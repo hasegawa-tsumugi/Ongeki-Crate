@@ -212,7 +212,7 @@ void main() {
     const want = {'h': 55.0, 'tabs': 182.0, 'inset': 24.0, 'gap': 12.0};
     // 源码级护栏：不许把定值改回比例式（比例式会被屏宽/屏高带跑）。
     final bar = File('lib/src/bottom_bar.dart').readAsStringSync();
-    expect(bar, contains('static double heightOf(BuildContext context) => 55.0;'),
+    expect(bar, contains('static const diameter = 55.0;'),
         reason: '按键高度又变回按屏幕算的了');
     expect(bar, contains('static double insetOf(BuildContext context) => 24.0;'),
         reason: '安全边距又变回按屏幕算的了');

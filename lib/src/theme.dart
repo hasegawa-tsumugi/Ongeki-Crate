@@ -4,6 +4,9 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import 'motion.dart';
+import 'bottom_bar.dart' show GlassCircleButton, LiquidGlassBar;
+import 'glass_hint.dart';
+import 'package:fluid_glass/fluid_glass.dart' show Backdrop;
 
 /// 页面与内容卡语义颜色跟随主题；分类与难度保留固定色板。
 extension AppColors on BuildContext {
@@ -83,10 +86,12 @@ extension AppColors on BuildContext {
   double get circuitTextureScale => 2500 / 366 / circuitTextureZoom;
 
   /// 电路板纹理。全项目只有这一个入口 —— 见 [circuitTextureScale]。
-  DecorationImage get cardCircuit => DecorationImage(
+  DecorationImage get cardCircuit => cardCircuitAt(Alignment.centerLeft);
+
+  DecorationImage cardCircuitAt(Alignment alignment) => DecorationImage(
         image: const AssetImage('assets/tex/bg_circuit.webp'),
         repeat: ImageRepeat.repeat,
-        alignment: Alignment.centerLeft,
+        alignment: alignment,
         scale: circuitTextureScale,
         // 不加这行 `scale` 完全无效，理由见 [circuitTextureScale]。
         fit: BoxFit.none,
@@ -268,12 +273,16 @@ class WordSafeText extends StatelessWidget {
     required this.style,
     this.maxWidth,
     this.textAlign,
+    this.maxLines,
+    this.overflow,
     this.minScale = .72,
   });
   final String text;
   final TextStyle style;
   final double? maxWidth;
   final TextAlign? textAlign;
+  final int? maxLines;
+  final TextOverflow? overflow;
   final double minScale;
   @override
   Widget build(BuildContext context) {
@@ -296,7 +305,11 @@ class WordSafeText extends StatelessWidget {
     final fitted = scale >= 1
         ? style
         : style.copyWith(fontSize: (style.fontSize ?? 14) * scale);
-    return Text(text, style: fitted, textAlign: textAlign);
+    return Text(text,
+        style: fitted,
+        textAlign: textAlign,
+        maxLines: maxLines,
+        overflow: overflow);
   }
 }
 
@@ -444,18 +457,72 @@ class OfficialBackground extends StatelessWidget {
       );
 }
 
-/// 页面路由：**过场保持 0ms**。
-///
-/// Material 默认的缩放过渡和街机风对不上，早先就是因此关掉的；而导航是每次
-/// 操作都会走的路径，240ms 的过场等于把每次进详情、进设置、返回都拖慢一截，
-/// 现有布局基线（斜带位置、底角按钮、小屏无滚动）也都建立在「切页即到位」上。
-/// 想要过场的话属于交互语义变更，得连这批断言一起改，不在「补动效」的范围内。
+/// 路由立即可操作，只在新页首次显示时淡入，不延迟返回或改变布局。
 class AppRoute<T> extends MaterialPageRoute<T> {
   AppRoute({required super.builder});
   @override
   Duration get transitionDuration => Duration.zero;
   @override
   Duration get reverseTransitionDuration => Duration.zero;
+  @override
+  Widget buildContent(BuildContext context) {
+    final content = super.buildContent(context);
+    return TweenAnimationBuilder<double>(
+        tween: Tween(begin: .86, end: 1),
+        duration: Motion.of(context, Motion.state),
+        curve: Motion.easeOut,
+        child: content,
+        builder: (_, value, child) => Opacity(opacity: value, child: child));
+  }
+}
+
+Future<T?> showAppDialog<T>(
+        {required BuildContext context,
+        required WidgetBuilder builder,
+        bool barrierDismissible = true}) =>
+    showDialog<T>(
+        context: context,
+        builder: builder,
+        barrierDismissible: barrierDismissible,
+        animationStyle: Motion.modalStyle(context));
+
+/// 返回和其他浮层共用同一捕获层，不能把玻璃本身画入背景。
+class BackSurface extends StatelessWidget {
+  const BackSurface(
+      {super.key,
+      required this.child,
+      this.overlay,
+      this.dark,
+      this.buttonKey = const ValueKey('page-back')});
+  final Widget child;
+  final bool? dark;
+  final Key buttonKey;
+  final Widget Function(BuildContext, Backdrop)? overlay;
+  static const left = 12.0, top = 15.0, diameter = LiquidGlassBar.diameter;
+  static void pop(BuildContext context) {
+    if (ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).maybePop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => GlassPage(
+      dark: dark,
+      child: child,
+      overlay: (ctx, backdrop) => Positioned.fill(
+              child: Stack(clipBehavior: Clip.none, children: [
+            if (overlay != null) overlay!(ctx, backdrop),
+            Positioned(
+                top: top + MediaQuery.paddingOf(ctx).top,
+                left: left + MediaQuery.paddingOf(ctx).left,
+                child: GlassCircleButton(
+                    key: buttonKey,
+                    color: dark == true ? Colors.white : null,
+                    icon: Icons.arrow_back,
+                    label: '返回',
+                    backdrop: backdrop,
+                    onPressed: () => pop(ctx)))
+          ])));
 }
 
 class AppPage extends StatelessWidget {
@@ -464,49 +531,65 @@ class AppPage extends StatelessWidget {
       required this.title,
       required this.child,
       this.menuAction,
-      this.topSpacing = 80});
+      this.action,
+      this.background = const MusicBackdrop(),
+      this.overlay});
   final String title;
   final Widget child;
+
+  /// 标题栏最右侧的操作按钮；不传时保持原来的右边距（70dp）。
+  final Widget? action;
 
   /// 旧版这里决定要不要在左下角画菜单圆钮。换成底部导航栏之后，Root 页以外
   /// 一律不画常驻底栏（push 上来的页面整屏都是内容），参数只为兼容旧调用点。
   final VoidCallback? menuAction;
-  final double topSpacing;
+  final Widget background;
+  final Widget Function(BuildContext, Backdrop)? overlay;
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => BackSurface(
+      overlay: overlay,
+      child: Scaffold(
           body: Stack(children: [
-        const Positioned.fill(child: IgnorePointer(child: MusicBackdrop())),
+        Positioned.fill(child: IgnorePointer(child: background)),
         SafeArea(
             child: Column(children: [
           Padding(
-              padding: EdgeInsets.fromLTRB(14, topSpacing, 70, 16),
-              child: Row(children: [
-                PressScale(
-                    scale: .94,
-                    child: SizedBox(
-                        width: 48,
-                        height: 48,
-                        child: FilledButton(
-                            style: FilledButton.styleFrom(
-                                padding: EdgeInsets.zero,
-                                backgroundColor: context.controlSurface,
-                                foregroundColor: context.cardInk),
-                            onPressed: () => Navigator.pop(context),
-                            child: const Icon(Icons.arrow_back)))),
-                const SizedBox(width: 12),
-                // 标题单行缩放：320 宽 + 2.0 字号下「搜索与筛选」放不进 176dp，
-                // 会折成「搜索与筛 / 选」，末字孤零零占一行。缩放比折行好看。
-                Expanded(
-                    child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(title,
-                            style: const TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.bold)))),
-              ])),
+              padding: const EdgeInsets.fromLTRB(
+                  BackSurface.left + BackSurface.diameter + 12,
+                  BackSurface.top,
+                  16,
+                  16),
+              child: SizedBox(
+                  height: BackSurface.diameter,
+                  child: Row(children: [
+                    // 标题单行缩放：320 宽 + 2.0 字号下「搜索与筛选」放不进 176dp，
+                    // 会折成「搜索与筛 / 选」，末字孤零零占一行。缩放比折行好看。
+                    Expanded(
+                        child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(title,
+                                style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold)))),
+                    if (action != null) ...[
+                      const SizedBox(width: 8),
+                      // 大字号下缩放而不是把标题挤没或整行溢出。
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                            maxWidth: math.min(
+                                168, MediaQuery.sizeOf(context).width * .45)),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: action,
+                        ),
+                      ),
+                    ],
+                  ]))),
           Expanded(child: child),
         ])),
-      ]));
+      ])));
 }
 
 class MusicBackdrop extends StatelessWidget {
@@ -552,12 +635,14 @@ class Chamfer extends StatelessWidget {
     this.fill,
     this.padding = const EdgeInsets.all(12),
     this.edge = false,
+    this.circuitAlignment = Alignment.centerLeft,
   });
   final Widget child;
   final double size;
   final Color? fill;
   final EdgeInsetsGeometry padding;
   final bool edge;
+  final Alignment circuitAlignment;
   @override
   Widget build(BuildContext context) => ClipPath(
         clipper: _ChamferClipper(size),
@@ -574,7 +659,7 @@ class Chamfer extends StatelessWidget {
               image: fill == null ||
                       fill == AppPalette.card ||
                       fill == context.controlSurface
-                  ? context.cardCircuit
+                  ? context.cardCircuitAt(circuitAlignment)
                   : null,
             ),
             padding: padding,
@@ -651,7 +736,7 @@ class FontRoles extends ThemeExtension<FontRoles> {
 
   /// 与 RN `CATALOG.schemes` 一一对应；未知方案按 `official` 处理。
   factory FontRoles.forScheme(String scheme) => switch (scheme) {
-        'classic' => const FontRoles(content: 'MPLUS1p', numeric: 'Josefin'),
+        'classic' => const FontRoles(content: 'SEGA', numeric: 'Josefin'),
         'system' => const FontRoles(),
         _ => const FontRoles(
             content: 'Official',
@@ -692,7 +777,7 @@ ThemeData buildTheme(String scheme,
   final disabledInk = dark ? const Color(0xFFAAAAAA) : const Color(0xFF666666);
   final roles = FontRoles.forScheme(scheme);
   final label = roles.label;
-  final fallback = scheme == 'official' ? const ['MPLUS1p'] : null;
+  final fallback = scheme == 'official' ? const ['MPLUS1p', 'MiSans'] : null;
   final controlText = TextStyle(
       fontFamily: label,
       fontFamilyFallback: fallback,
@@ -719,7 +804,7 @@ ThemeData buildTheme(String scheme,
     ),
     fontFamily: label,
     fontFamilyFallback:
-        scheme == 'official' ? const ['MPLUS1p'] : null,
+        scheme == 'official' ? const ['MPLUS1p', 'MiSans'] : null,
     appBarTheme: AppBarTheme(
       backgroundColor: surface,
       foregroundColor: cardInk,
@@ -732,7 +817,7 @@ ThemeData buildTheme(String scheme,
           fontWeight: FontWeight.bold,
           color: cardInk,
           fontFamilyFallback:
-              scheme == 'official' ? const ['MPLUS1p'] : null),
+              scheme == 'official' ? const ['MPLUS1p', 'MiSans'] : null),
     ),
     filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
@@ -761,6 +846,7 @@ ThemeData buildTheme(String scheme,
     )),
     textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
+      shape: controlShape,
       foregroundColor: AppPalette.magenta,
       minimumSize: const Size(48, 48),
       textStyle: controlText,
@@ -781,6 +867,8 @@ ThemeData buildTheme(String scheme,
       shape: controlShape,
     ),
     dialogTheme: DialogThemeData(
+        elevation: 6,
+        shadowColor: Colors.black38,
         backgroundColor: canvas,
         surfaceTintColor: Colors.transparent,
         titleTextStyle:
@@ -788,6 +876,8 @@ ThemeData buildTheme(String scheme,
         contentTextStyle: bodyText,
         shape: panelShape),
     bottomSheetTheme: BottomSheetThemeData(
+        elevation: 6,
+        shadowColor: Colors.black38,
         backgroundColor: canvas,
         modalBackgroundColor: canvas,
         surfaceTintColor: Colors.transparent,
@@ -808,7 +898,7 @@ ThemeData buildTheme(String scheme,
           displayColor: ink,
           fontFamily: label,
           fontFamilyFallback:
-              scheme == 'official' ? const ['MPLUS1p'] : null,
+              scheme == 'official' ? const ['MPLUS1p', 'MiSans'] : null,
         )
         .copyWith(
           titleMedium:

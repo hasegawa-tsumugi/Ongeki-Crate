@@ -117,3 +117,103 @@ class _Frame extends StatelessWidget {
         ),
       );
 }
+
+/// Shared by cached Otogame entries and locally calculated B50 frames.
+class B50ScoreRow extends StatelessWidget {
+  const B50ScoreRow({
+    super.key,
+    required this.title,
+    required this.difficulty,
+    required this.rating,
+    required this.details,
+    this.onTap,
+  });
+
+  final VoidCallback? onTap;
+
+  final String title;
+  final int difficulty;
+  final int? rating;
+  final List<String> details;
+
+  @override
+  Widget build(BuildContext context) {
+    final fonts = FontRoles.of(context);
+    final index = diffIndex(difficulty);
+    final headline = TextStyle(
+      color: context.cardInk,
+      fontSize: 18,
+      fontWeight: FontWeight.w700,
+      height: 1.2,
+    );
+    final meta = TextStyle(
+      color: context.cardMuted,
+      fontSize: AppTokens.captionFontSize,
+      height: 1.25,
+    );
+    final content = Container(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: context.outline)),
+      ),
+      child: Row(
+        children: [
+          Semantics(
+            label: ongekiDiffNames[index],
+            child: SizedBox(
+              width: 5,
+              height: 30,
+              child: ColoredBox(color: difficultyTones[index]),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Table(
+              columnWidths: {
+                0: const FlexColumnWidth(),
+                if (rating != null) ...{
+                  1: const FixedColumnWidth(10),
+                  2: const IntrinsicColumnWidth(),
+                },
+              },
+              defaultVerticalAlignment: TableCellVerticalAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                TableRow(children: [
+                  WordSafeText(
+                    title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: headline.copyWith(fontFamily: fonts.content),
+                  ),
+                  if (rating != null) ...[
+                    const SizedBox.shrink(),
+                    Text(formatRating(rating!),
+                        textAlign: TextAlign.right,
+                        style: headline.copyWith(fontFamily: fonts.numeric)),
+                  ],
+                ]),
+                if (details.isNotEmpty || rating != null)
+                  TableRow(children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(details.join(' · '), style: meta),
+                    ),
+                    if (rating != null) ...[
+                      const SizedBox.shrink(),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text('Rating',
+                            textAlign: TextAlign.right, style: meta),
+                      ),
+                    ],
+                  ]),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    return onTap == null ? content : InkWell(onTap: onTap, child: content);
+  }
+}

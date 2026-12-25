@@ -2,7 +2,7 @@
 ///
 /// 私服的 `musicId` 是游戏内部编号，和曲库的 `id`（520100 那种）没有算术关系，
 /// 所以只能靠**曲名**对：音击曲名来自 `assets/ongeki_music_ids.json`，曲绘文件名
-/// 来自随包曲库 `assets/songs-demo.json`。两边都用 [ongekiNorm] 折叠后比，
+/// 来自随包曲库 `assets/songs-2026.10.15.json`。两边都用 [ongekiNorm] 折叠后比，
 /// 实测 1306 首能对上 1115 首（85.4%）—— 剩下的画「?」占位，不影响出图。
 ///
 /// 位图在截图前一次性解码好再交给 [RawImage]：`Image` 系列控件是异步解码的，
@@ -60,7 +60,7 @@ Future<Map<int, String>>? _indexPending;
 Future<Map<int, String>> _buildIndex() async {
   try {
     final library = jsonDecode(
-      await rootBundle.loadString('assets/songs-demo.json'),
+      await rootBundle.loadString('assets/songs-2026.10.15.json'),
     );
     final byTitle = <String, String>{};
     for (final item in (library['songs'] as List)) {
